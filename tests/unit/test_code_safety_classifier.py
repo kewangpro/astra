@@ -209,8 +209,8 @@ def test_execv_opd_dispatch_is_safe():
 
 
 def test_execv_astra_cli_module_dispatch_is_safe():
-    """Current training-center shape: python -m astrarl.cli / astratune.cli."""
-    for mod in ("astrarl.cli", "astratune.cli"):
+    """Current training-center shape: python -m astrarl.cli / astratune.cli / astrapretrain.cli."""
+    for mod in ("astrarl.cli", "astratune.cli", "astrapretrain.cli"):
         script = (
             "import os\n"
             f"os.execv('/x/bin/python', ['/x/bin/python', '-m', '{mod}', 'grpo', '--workspace', '/w'])\n"

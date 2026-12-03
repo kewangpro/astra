@@ -21,6 +21,7 @@ include = [
     "astragym*",
     "astrarl*",
     "astratune*",
+    "astrapretrain*",
     "astra_plugin*",
     "astradata*",
     "astraeval*",
@@ -31,3 +32,4 @@ exclude = ["backend*", "frontend*", "tests*", "recipes*", "docs*", "data*"]
 
 [tool.setuptools.package-data]
 demo_reasoning = ["cases.jsonl"]
+astrapretrain = ["data/*.jsonl"]

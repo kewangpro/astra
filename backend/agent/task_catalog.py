@@ -55,6 +55,12 @@ TASK_GROUPS: tuple[TaskGroup, ...] = (
         ),
     ),
     TaskGroup(
+        "Continued pre-training",
+        (
+            Algorithm("RPT", "rpt"),
+        ),
+    ),
+    TaskGroup(
         "On-policy distillation",
         (Algorithm("OPD", "opd"),),
     ),

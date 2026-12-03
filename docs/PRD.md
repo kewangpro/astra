@@ -1,7 +1,7 @@
 # ASTRA: Product Requirements Document (PRD)
 
 **Project Name:** ASTRA (**A**utonomous **S**trategic **Tr**aining **A**gent)  
-**Status:** Complete flywheel (Epoch 11: AstraData + AstraEval); see DESIGN § 2.4
+**Status:** Complete flywheel (Epoch 11: AstraData + AstraEval) plus AstraPreTrain RPT (Epoch 13); see DESIGN § 2.4–2.6
 **Target:** Autonomous Machine Learning Orchestration
 
 ---
@@ -124,9 +124,9 @@ Manual ML training is repetitive and error-prone. Engineers often spend hours:
 - **AST-Guarded Code Generation & Self-Healing**: Resilient code generation and error analyzer self-healing that validate script syntax via Python's `ast` parser and fall back to canonical execution scripts against autoregressive coder degeneration. Gym-coupled RL scripts are post-patched so `astragym.make(gym_id)` / `env = _astra_gym.raw_env` cannot be omitted or swapped (legacy `gym.make` is rewritten; Pac-Man `9b49aa78` healed into Space Invaders after `NameError: env`).
 
 ### 4.19. Remote MLX Fine-Tune on Apple Silicon Cluster
-- Apple Silicon Mac Mini compute offload for MLX workers (`sft` / `dpo` / `grpo` / …). Mini layout: product workspace (e.g. `~/finetune`, plugin on `PYTHONPATH`) + editable Astra packages at `~/astra-pkg` (`pip install -e`, train via `-m astrarl.cli` / `astratune.cli`) + `~/finetune-env` — not a full Orchestrator HUD/DB checkout.
-- **Platform split (Epoch 9–11)**: gym-coupled RL → **AstraGym × AstraRL**; offline LM (SFT/DPO/distill/RFT/STAR/RLCD) → **AstraTune**; fuel/truth → **AstraData** + **AstraEval** (complete flywheel). Products plug in via `astra_plugin` (mission-create `use_case` / goal marker / Lead Agent; `ASTRA_USE_CASE` env is bare-CLI fallback only). Product recipe YAML is discovered via `ASTRA_PRODUCT_RECIPES`, not baked into Astra `recipes/`. Shared `lora_io` lives in AstraTune and is used by AstraRL MLX trainers too.
-- **Facade dispatch**: canned `astratune.make` / `astrarl.make(..., use_execv=True)` wrappers bake `finetune_dir` / `python_bin` / `astra_pkg_root` / `use_case` and replace the process image with `python -m astrarl.cli` / `astratune.cli`.
+- Apple Silicon Mac Mini compute offload for MLX workers (`sft` / `dpo` / `grpo` / `rpt` / …). Mini layout: product workspace (e.g. `~/finetune`, plugin on `PYTHONPATH`) + editable Astra packages at `~/astra-pkg` (`pip install -e`, train via `-m astrarl.cli` / `astratune.cli` / `astrapretrain.cli`) + `~/finetune-env` — not a full Orchestrator HUD/DB checkout.
+- **Platform split (Epoch 9–13)**: gym-coupled RL → **AstraGym × AstraRL**; offline LM (SFT/DPO/distill/RFT/STAR/RLCD) → **AstraTune**; continued pre-training → **AstraPreTrain** (shipped worker RPT / `mlx_rpt`; CPT reserved, no worker yet); fuel/truth → **AstraData** + **AstraEval** (complete flywheel). Products plug in via `astra_plugin` (mission-create `use_case` / goal marker / Lead Agent; `ASTRA_USE_CASE` env is bare-CLI fallback only). Product recipe YAML is discovered via `ASTRA_PRODUCT_RECIPES`, not baked into Astra `recipes/`. Shared `lora_io` lives in AstraTune and is used by AstraRL and AstraPreTrain.
+- **Facade dispatch**: canned `astratune.make` / `astrarl.make` / `astrapretrain.make(..., use_execv=True)` wrappers bake `finetune_dir` / `python_bin` / `astra_pkg_root` / `use_case` and replace the process image with `python -m astrarl.cli` / `astratune.cli` / `astrapretrain.cli`. RPT with an empty use-case uses the platform parser.
 - **Zero-Orphan Process Execution**: `os.execv` keeps SSHSandbox PID tracking on the real trainer.
 - **Dynamic Validation Batch-Clamping**: Automatically adjusts validation batch sizes so `effective_batch_size <= min(train_size, val_size)`, preventing MLX batch underflow exceptions on small datasets.
 - **Live SSH Telemetry Tailing**: Real-time parsing of remote training logs over SSH, streaming loss curves directly to the dashboard HUD.
@@ -145,6 +145,13 @@ Manual ML training is repetitive and error-prone. Engineers often spend hours:
 ### 4.22. Completed Missions Archive & Row-Based Operational Board
 - **Dedicated Completed Missions Archive (`/completed`)**: A dedicated historical repository modeled after the Recipe Library, featuring domain category filtering, full-text search, sortable metrics, and verifiable requirement manifests (`score >= target: PASSED`, `clean sandbox exit: PASSED`, `checkpoint saved: PASSED`).
 - **Operational Board Row Layout**: The Command Center separates historical completed runs from active workflows, presenting operational tasks in full-width horizontal status rows (`Running / Active`, `Stalled / Paused`, `Failed`) with responsive mission cards, keeping operator focus strictly on in-flight and attention-needed tasks.
+
+### 4.23. Reinforcement pre-training (RPT)
+- Task **Continued pre-training**, worker `rpt`, learner `mlx_rpt`, package **AstraPreTrain**.
+- Fuel is raw `{"text"}` JSONL. For a prefix, the trainer samples a group of think-then-predict traces. Reward is 1 only when the predicted continuation is an exact token-boundary prefix of the ground-truth text; otherwise 0. The update is GRPO (`collect_group` + `grpo_loss_single`). Flat groups are skipped.
+- Goal metric is held-out **reward rate**, read from `Reward rate: p% (n/total)`. Routing `bare_eval` and SFT `eval_loss` are not this worker's gate.
+- Platform smoke: `recipes/rpt_smoke_v1.yaml` (two generations, 32-token completions, trivial `reward_rate` target) plus packaged `astrapretrain/data/rpt_smoke.jsonl`.
+- CPT (offline next-token cross-entropy on the same corpus shape) is reserved in AstraPreTrain and is not selectable in the goal bar.
 
 ## 5. User Experience & Autonomy Model
 
@@ -186,3 +193,17 @@ Shipped. Fuel → train → truth → FailSlice → fuel is closed in-platform; 
 **Out of scope (kept).** Datasets as YAML blobs; Eval that trains; product `*_train.py` as platform entrypoint; relocating distill/rft/star CE ownership.
 
 **Proof.** Hermetic registry / suite / FailSlice + flywheel E2E tests; live HSTU suite-gated mission (e.g. `a75a2ee0`, HR@10).
+
+## 7. Epoch 13 — AstraPreTrain (RPT)
+
+Shipped worker: continued pre-training **RPT** (`task_type: rpt`, `learner_id: mlx_rpt`). See §4.23 and [DESIGN.md §2.6](DESIGN.md).
+
+| Piece | Contract |
+|---|---|
+| `astrapretrain/` | `python -m astrapretrain.cli rpt`; `make("mlx_rpt", use_execv=True)` |
+| Reward | Exact token-boundary prefix of the ground-truth continuation |
+| Update | AstraRL `collect_group` + `grpo_loss_single`; flat groups skipped |
+| Goal | Held-out `reward_rate` from `Reward rate: p% (n/total)` |
+| Smoke | `recipes/rpt_smoke_v1.yaml` |
+
+CPT (offline next-token CE on `{"text"}`) stays in this package as a reserved objective. It is not a goal-bar worker. Routing GRPO stays `mlx_grpo_routing`.

@@ -67,6 +67,10 @@ logger = get_logger(__name__)
 _PASS_RATE_RE = re.compile(
     r"(?im)^(?:Baseline\s+)?Pass rate:\s*([\d.]+)%\s*\((\d+)/(\d+)\)"
 )
+# RPT prints held-out prefix accuracy. Higher is better; not routing bare_eval.
+_REWARD_RATE_RE = re.compile(
+    r"(?im)^Reward rate:\s*([\d.]+)%\s*\((\d+)/(\d+)\)"
+)
 # Phase 6a train_embedding.py: "Triplet accuracy: 1.000 (17/17)"
 _TRIPLET_ACC_RE = re.compile(r"Triplet accuracy:\s*([\d.]+)\s*\((\d+)/(\d+)\)")
 # Phase 6b train_reranker.py: "Rerank accuracy: 0.941 (16/17)"
@@ -1208,6 +1212,14 @@ class LoopStateMachine:
                         elif _mission_task_type_for_eval in _FINETUNE_REMOTE_TASK_TYPES:
                             if _mission_task_type_for_eval == "sft":
                                 goal_val = current_metrics.get("eval_loss")
+                            elif _mission_task_type_for_eval == "rpt":
+                                # Held-out prefix accuracy from train_rpt.py.
+                                # bare_eval scores routing JSON; RPT's label is the corpus.
+                                goal_val = current_metrics.get("reward_rate")
+                                if goal_val is None:
+                                    goal_val = getattr(self, "_live_reward_rate_best", {}).pop(
+                                        mission_id, None,
+                                    )
                             elif _mission_task_type_for_eval == "rlcd":
                                 # Readout argmax accuracy from rlcd_train.py.
                                 # bare_eval scores JSON plans; RLCD's decision is
@@ -4478,6 +4490,19 @@ class LoopStateMachine:
                     mission_id, "ndcg_at_10", float(match.group(1)),
                     step=1, iteration=current_iteration,
                 )
+        elif active_t == "rpt":
+            for match in _REWARD_RATE_RE.finditer(new_output):
+                rate = float(match.group(1)) / 100.0
+                await emit_metric(
+                    mission_id, "reward_rate", rate,
+                    step=pass_rate_step, iteration=current_iteration,
+                )
+                if not hasattr(self, "_live_reward_rate_best"):
+                    self._live_reward_rate_best: dict = {}
+                prev_best = self._live_reward_rate_best.get(mission_id)
+                if prev_best is None or rate > prev_best:
+                    self._live_reward_rate_best[mission_id] = rate
+                pass_rate_step += 1
         elif active_t == "sft":
             for match in _MLX_TRAIN_LOSS_RE.finditer(new_output):
                 step_num = int(match.group(1))
@@ -4585,7 +4610,7 @@ class LoopStateMachine:
     # (_ENV_RECIPE in code_generator.py) and ignores the crystallized YAML
     # entirely. Crystallizing these only produces orphaned library entries —
     # see the dpo_dpo_v1/v2 incidents (commit 9ac6cb2).
-    _NO_CRYSTALLIZE_TASK_TYPES = frozenset({"dpo", "grpo", "agrpo", "distill", "rft", "opd", "rlcd", "prompt", "sft", "post-training", "star", "embed", "rerank", "hstu"})
+    _NO_CRYSTALLIZE_TASK_TYPES = frozenset({"dpo", "grpo", "agrpo", "distill", "rft", "opd", "rlcd", "prompt", "sft", "post-training", "star", "rpt", "embed", "rerank", "hstu"})
 
     async def _crystallize(self, mission_id: str, plan: dict, score: Optional[float]) -> None:
         """Distil a completed mission into a reusable recipe (non-blocking on failure)."""

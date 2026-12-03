@@ -7,14 +7,14 @@ ASTRA is an AI agent system that orchestrates end-to-end ML/RL training autonomo
 ## Feature Highlights
 
 - **End-to-End Autonomous Loop** — Plan → Critique → Implement → Sandbox → Train → Evaluate → Refine. Integrates GAN-style plan critique, automatic error recovery, and convergence guards that prevent runaway compute.
-- **Complete flywheel** — **Gym-coupled** RL is **AstraGym** × **AstraRL** (SB3 + MLX GRPO/OPD). **Offline LM** post-training is **AstraTune**. **AstraData** (`dataset_id@rev`) and **AstraEval** (`suite_id@rev` + FailSlice) close fuel → train → truth → fuel. Products plug in via [`astra_plugin`](astra_plugin/). Packages: [`astragym/`](astragym/), [`astrarl/`](astrarl/), [`astratune/`](astratune/), [`astradata/`](astradata/), [`astraeval/`](astraeval/). See [DESIGN.md § 2.4](docs/DESIGN.md).
+- **Complete flywheel** — **Gym-coupled** RL is **AstraGym** × **AstraRL** (SB3 + MLX GRPO/OPD). **Offline LM** post-training is **AstraTune**. **Continued pre-training** is **AstraPreTrain** (shipped: RPT / `mlx_rpt`; CPT reserved). **AstraData** (`dataset_id@rev`) and **AstraEval** (`suite_id@rev` + FailSlice) close fuel → train → truth → fuel. Products plug in via [`astra_plugin`](astra_plugin/). Packages: [`astragym/`](astragym/), [`astrarl/`](astrarl/), [`astratune/`](astratune/), [`astrapretrain/`](astrapretrain/), [`astradata/`](astradata/), [`astraeval/`](astraeval/). See [DESIGN.md § 2.4](docs/DESIGN.md).
 - **Adaptive Escalating Pivots** — Stalled missions systematically escalate across hyperparameter tuning, network architecture mutations, algorithm switches, and environment reward shaping, with progress persisted across restarts. Goals that name a trainer stay on it; unnamed "RL agent" goals seed the env recipe algorithm and, once plateaued, switch to a *different* trainer (`SB3 PPO` → `PPO` is not a switch).
 - **Model Registry & Tournament Arena** — Gym policies: head-to-head on identical deterministic seeds (`2000 + ep`), each in its own `train_config` env (same table as `/models/{id}` play), with score distributions and tie-split win rates. LoRA / routing / NLP: rank by registered suite metrics (`pass_rate` / `eval_loss`) with Mini `adapters/` paths as first-class candidates (one suite score per adapter). Crowning a champion is exclusive per domain.
 - **Recipe Library & Lineage Evolution** — Reusable YAML training blueprints with genetic mutation tracking (Lineage DAG), "Golden" recipe distillation from successful runs, and unified mission creation & dispatch with automatic canonical goal formatting (`Train a <env_id> <algo> agent to achieve <target_value> <metric_name>`).
 - **Dedicated Completed Missions Archive & Proof Verification** — Dedicated historical repository (`/completed`) with multi-domain category tabs, instant search, sortable metrics, and verifiable requirement manifests (`score >= target: PASSED`, `clean sandbox exit: PASSED`).
 - **Live Mission HUD & Model Play** — Missions stay on training (telemetry, memory gauges, pivots). Play / inference is `/models/{id}`: Gym canvas players stream Q-values / action probs / entropy; routing and other LoRA cards open a Mini-backed prompt playground instead of an empty canvas.
 - **High-Throughput Custom Envs** — Pure Python/NumPy environments (>50k steps/sec) for Snake, Tetris, 2048 (with 1-step lookahead evaluation), the MinAtar arcade suite (Breakout, Space Invaders, Asteroids, Asterix, Freeway, Seaquest), Grid Pac-Man, and MultiTurnAgentGym.
-- **Multi-Paradigm Post-Training & Hybrid Compute** — Environment RL (PPO, DQN, A2C, SAC, TD3), reinforcement fine-tuning (GRPO, DPO), Agentic RL (Agent GRPO / multi-turn tool trajectories), supervised fine-tuning (SFT, distillation, rejection sampling, STaR), on-policy distillation (OPD), calibrated decisions (RLCD), prompt edits, classical ML, retrieval, and generative recommendation (HSTU), across local Apple Silicon (Metal/MLX), local CUDA, and remote SSH compute nodes with real-time cluster memory visibility.
+- **Multi-Paradigm Post-Training & Hybrid Compute** — Environment RL (PPO, DQN, A2C, SAC, TD3), reinforcement fine-tuning (GRPO, DPO), Agentic RL (Agent GRPO / multi-turn tool trajectories), supervised fine-tuning (SFT, distillation, rejection sampling, STaR), continued pre-training (RPT), on-policy distillation (OPD), calibrated decisions (RLCD), prompt edits, classical ML, retrieval, and generative recommendation (HSTU), across local Apple Silicon (Metal/MLX), local CUDA, and remote SSH compute nodes with real-time cluster memory visibility.
 
 
 ### Screenshots
@@ -61,7 +61,8 @@ A task is the objective. An algorithm is the update rule. `task_type` is the san
 |---|---|---|---|
 | **AstraGym** | [`astragym/`](astragym/) | `gym_id` | Worlds: `reset` / `step`, rewards, eval |
 | **AstraRL** | [`astrarl/`](astrarl/) | `learner_id` | Gym-coupled learners + platform GRPO runtime (rollout / DAPO / loss) |
-| **AstraTune** | [`astratune/`](astratune/) | `learner_id` | Offline LM (SFT/DPO/…); shared `lora_io` (+ AstraRL MLX); preference/decision math |
+| **AstraTune** | [`astratune/`](astratune/) | `learner_id` | Offline LM (SFT/DPO/…); shared `lora_io` (+ AstraRL MLX and AstraPreTrain); preference/decision math |
+| **AstraPreTrain** | [`astrapretrain/`](astrapretrain/) | `learner_id` | Continued pre-training. Shipped: `mlx_rpt` (prefix GRPO, goal `reward_rate`). CPT is reserved and has no worker yet. |
 | **AstraData** | [`astradata/`](astradata/) | `dataset_id@rev` | Versioned fuel, FailSlice bank, HSTU builders |
 | **AstraEval** | [`astraeval/`](astraeval/) | `suite_id@rev` | Authoritative suites, ceilings, FailSlice emit, tournament seeds |
 | **astra_plugin** | [`astra_plugin/`](astra_plugin/) | `--use-case` | Product `UseCasePlugin` contract + loader |
@@ -74,7 +75,7 @@ A task is the objective. An algorithm is the update rule. `task_type` is the san
 | Agent GRPO (`agrpo`) | `agent_gym_text`, `e2e_stubs` | `mlx_grpo_traj` |
 | OPD (`opd`) | `routing_prompt` | `mlx_opd` |
 
-Recipes may set `gym_id` / `learner_id` explicitly; otherwise they are inferred. **AstraRL:** gym-coupled learners. **AstraTune:** `dpo`, `sft`, `distill`, `rft`, `star`, `rlcd`. **Neither:** `prompt`, `embed`, `rerank`, `hstu`, `ml`. Overview: [DESIGN.md § 2.4–2.6](docs/DESIGN.md). Maps / facades / packs: [IMPLEMENT.md](docs/IMPLEMENT.md#platform-and-product-contracts).
+Recipes may set `gym_id` / `learner_id` explicitly; otherwise they are inferred. **AstraRL:** gym-coupled learners. **AstraTune:** `dpo`, `sft`, `distill`, `rft`, `star`, `rlcd`. **AstraPreTrain:** `rpt` (`mlx_rpt`; CPT is reserved and has no worker yet). **Neither:** `prompt`, `embed`, `rerank`, `hstu`, `ml`. Overview: [DESIGN.md § 2.4–2.6](docs/DESIGN.md). Maps / facades / packs: [IMPLEMENT.md](docs/IMPLEMENT.md#platform-and-product-contracts).
 
 | Task | Algorithms |
 |---|---|
@@ -83,6 +84,7 @@ Recipes may set `gym_id` / `learner_id` explicitly; otherwise they are inferred.
 
 | Agentic RL | Agent GRPO (`agrpo`, **online** → AstraRL `mlx_grpo_traj`) |
 | Supervised fine-tuning | SFT (`sft`, `mlx_lora`), distillation (`distill`), rejection sampling (`rft`), STaR (`star`) |
+| Continued pre-training | RPT (`rpt` → AstraPreTrain `mlx_rpt`, held-out reward rate). CPT is reserved and is not a goal-bar worker. |
 | On-policy distillation | OPD (`opd`) — AstraGym `routing_prompt` × AstraRL `mlx_opd` |
 | Calibrated decision | RLCD (`rlcd`) — routing-only or foundation → specialize → focus via product recipes + `decision_prompt` |
 | Prompt edit | rule append (`prompt`) |
@@ -121,6 +123,7 @@ astra/
 ├── astragym/            # AstraGym — gym-coupled worlds (gym_id): Gymnasium, AgentGym, e2e, routing
 ├── astrarl/             # AstraRL — gym-coupled learners + GRPO runtime
 ├── astratune/           # AstraTune — offline LM + shared LoRA I/O
+├── astrapretrain/       # AstraPreTrain — RPT (mlx_rpt); CPT reserved
 ├── astradata/           # AstraData — dataset_id@rev registry + FailSlice bank
 ├── astraeval/           # AstraEval — suite_id@rev suites, ceilings, tournament seeds
 ├── astra_plugin/        # UseCasePlugin contract + loader
@@ -171,7 +174,7 @@ make ports  # show port status for all services
 
 ## Strategic Development Milestones
 
-ASTRA's architecture and capabilities are structured into eleven thematic epochs (~10–18 phases each; Epochs 7, 9, 10, and 11 are shorter architecture milestones). Phase numbers stay chronological; epoch membership is thematic — see [IMPLEMENT.md](docs/IMPLEMENT.md).
+ASTRA's architecture and capabilities are structured into thirteen thematic epochs (~10–18 phases each; Epochs 7 and 9–13 are shorter architecture milestones). Phase numbers stay chronological; epoch membership is thematic — see [IMPLEMENT.md](docs/IMPLEMENT.md).
 
 | Epoch | Scope & Strategic Capabilities | Key Components | Status |
 |---|---|---|---|
@@ -186,6 +189,8 @@ ASTRA's architecture and capabilities are structured into eleven thematic epochs
 | **Epoch 9: AstraGym + AstraRL** (101–113) | Gym×RL split; MLX facade + DAPO-lite; GRPO runtime extracted into AstraRL; products as reward-plugin use cases. | `astragym/`, `astrarl/`, `MLXLearnerFacade` | ✅ Complete |
 | **Epoch 10: AstraTune** (114–122, 124–125) | Offline LM platform sibling; shared LoRA I/O; canned facades; pip-only Mini; `astra_plugin`; product-neutral recipe packs; GRPO smoke + HUD dual-metric accuracy; flywheel event-stream narrative. | `astratune/`, `astra_plugin/`, `recipe_paths` | ✅ Complete |
 | **Epoch 11: Complete flywheel** (123) | AstraData + AstraEval; suite gate + FailSlice → focus_cases; tournament seeds owned by Eval. | `astradata/`, `astraeval/` | ✅ Complete |
+| **Epoch 12: LoRA Champion UX** (129) | Mini prompt infer on `/models/{id}`; LM tournament arenas (`routing` / `nlp`); operator logging. | `lora_infer.py`, `LoraInferPanel` | ✅ Complete |
+| **Epoch 13: AstraPreTrain** (130) | Continued pre-training package. Shipped worker is RPT (`mlx_rpt`, held-out reward rate). CPT is reserved and has no worker yet. | `astrapretrain/` | ✅ Complete |
 
 > Full phase-by-phase implementation logs and technical changelogs are maintained in [IMPLEMENT.md](docs/IMPLEMENT.md).
 

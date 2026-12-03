@@ -45,7 +45,7 @@ def _detect_backend() -> str:
 # same memory reasons every other remote type does.
 _FINETUNE_REMOTE_TASK_TYPES = {
     "dpo", "grpo", "agrpo", "distill", "rft", "opd", "rlcd", "prompt", "sft",
-    "post-training", "star",
+    "post-training", "star", "rpt",
 }
 
 

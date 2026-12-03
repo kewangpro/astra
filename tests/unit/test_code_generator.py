@@ -2953,7 +2953,7 @@ async def test_sft_generates_remote_wrapper_with_ensemble_sft_v1_recipe_locks_ba
         content = f.read()
 
     assert 'os.chdir("/Users/kewang/finetune")' in content
-    assert 'data="data_routing"' in content
+    assert 'data="data_ft"' in content
     assert "batch_size=2" in content  # Locked to recipe's 2, ignoring 32
     assert "iters=120" in content    # Clamped within safe finetune pivot range
     assert "resume_adapter_file" not in content  # cold 12B SFT recipe

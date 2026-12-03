@@ -59,6 +59,7 @@ const STREAM_METRIC_NAMES = new Set([
   "avg_loss",
   "train_loss",
   "eval_loss",
+  "reward_rate",
 ]);
 
 function isStreamVisible(e: TelemetryEvent): boolean {

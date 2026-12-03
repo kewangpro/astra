@@ -25,6 +25,7 @@ const TASK_TABS: { id: string; label: string; types?: string[] }[] = [
     label: "Supervised fine-tuning",
     types: ["sft", "mlx_lora", "distill", "rft", "star"],
   },
+  { id: "continued-pre-training", label: "Continued pre-training", types: ["rpt"] },
   { id: "on-policy-distillation", label: "On-policy distillation", types: ["opd"] },
   { id: "calibrated-decision", label: "Calibrated decision", types: ["rlcd"] },
   { id: "prompt-edit", label: "Prompt edit", types: ["prompt"] },

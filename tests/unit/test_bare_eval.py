@@ -23,6 +23,33 @@ def _plan(**overrides) -> dict:
     return base
 
 
+def _ssh_run(best_tag: str, eval_stdout: str):
+    """subprocess.run stand-in that ignores the pre-eval scp push.
+
+    ``_run_bare_eval`` scp's Ensemble finetune scripts before the adapter
+    probe whenever the product pack is on disk. A fixed side_effect list
+    then answers the probe with the eval transcript.
+    """
+
+    def run(argv, **kwargs):
+        cmd = argv[-1] if argv else ""
+        if argv and argv[0] == "scp":
+            return MagicMock(stdout="", stderr="", returncode=0)
+        if isinstance(cmd, str) and cmd.startswith("test -f"):
+            return MagicMock(stdout=best_tag, stderr="", returncode=0)
+        return MagicMock(stdout=eval_stdout, stderr="", returncode=0)
+
+    return run
+
+
+def _bare_eval_ssh(mock_run) -> str:
+    for call in reversed(mock_run.call_args_list):
+        argv = call.args[0]
+        if argv and argv[0] == "ssh" and "bare_eval.py" in argv[-1]:
+            return argv[-1]
+    raise AssertionError("no bare_eval ssh command")
+
+
 class TestRunBareEval:
     def test_returns_none_when_sandbox_host_not_configured(self):
         sm = _bare_state_machine()
@@ -138,15 +165,14 @@ class TestRunBareEval:
         sm = _bare_state_machine()
         with patch("backend.loop.state_machine.settings.sandbox_host", "mac-mini.local"), \
              patch("backend.loop.state_machine.subprocess.run") as mock_run:
-            # First call: the best/ existence check (see _resolve_adapter_or_bare).
-            # Second call: the actual bare_eval.py invocation.
-            mock_run.side_effect = [
-                MagicMock(stdout="yes\n", stderr=""),
-                MagicMock(stdout="Pass rate: 80.0% (16/20)\n", stderr=""),
-            ]
+            # scp push, then best/ probe, then bare_eval. _ssh_run keeps those apart.
+            mock_run.side_effect = _ssh_run("yes\n", "Pass rate: 80.0% (16/20)\n")
             sm._run_bare_eval("mission-abc12345", _plan(), 5)
 
-        call_args = mock_run.call_args_list[-1].args[0]
+        call_args = next(
+            c.args[0] for c in mock_run.call_args_list
+            if c.args[0][0] == "ssh" and "bare_eval.py" in c.args[0][2]
+        )
         assert call_args[0] == "ssh"
         assert call_args[1] == "mac-mini.local"
         cmd = call_args[2]
@@ -178,13 +204,10 @@ class TestRunBareEval:
         sm = _bare_state_machine()
         with patch("backend.loop.state_machine.settings.sandbox_host", "mac-mini.local"), \
              patch("backend.loop.state_machine.subprocess.run") as mock_run:
-            mock_run.side_effect = [
-                MagicMock(stdout="yes\n", stderr=""),
-                MagicMock(stdout="Pass rate: 70.0% (14/20)\n", stderr=""),
-            ]
+            mock_run.side_effect = _ssh_run("yes\n", "Pass rate: 70.0% (14/20)\n")
             sm._run_bare_eval("mission-xyz98765", _plan(task_type="dpo"), 12)
 
-        cmd = mock_run.call_args_list[-1].args[0][2]
+        cmd = _bare_eval_ssh(mock_run)
         assert "cd /Users/kewang/finetune" in cmd
         assert "--adapter adapters/astra_mission-_iter12/best" in cmd
 
@@ -200,14 +223,11 @@ class TestRunBareEval:
         sm = _bare_state_machine()
         with patch("backend.loop.state_machine.settings.sandbox_host", "mac-mini.local"), \
              patch("backend.loop.state_machine.subprocess.run") as mock_run:
-            mock_run.side_effect = [
-                MagicMock(stdout="no\n", stderr=""),
-                MagicMock(stdout="Pass rate: 83.3% (55/66)\n", stderr=""),
-            ]
+            mock_run.side_effect = _ssh_run("no\n", "Pass rate: 83.3% (55/66)\n")
             result = sm._run_bare_eval("mission-abc12345", _plan(task_type="dpo"), 134)
 
         assert result == pytest.approx(0.833)
-        cmd = mock_run.call_args_list[-1].args[0][2]
+        cmd = _bare_eval_ssh(mock_run)
         assert "--adapter adapters/astra_mission-_iter134" in cmd
         assert "--adapter adapters/astra_mission-_iter134/best" not in cmd
 

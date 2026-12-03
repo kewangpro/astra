@@ -9,9 +9,9 @@ Phase-level incidents and code contracts live in [IMPLEMENT.md](IMPLEMENT.md).
 
 ## 1. System Overview
 
-ASTRA is a modular system: a **Lead Agent** plans, a **LoopStateMachine** runs as **Orchestrator**, **CodeGenerator** writes sandbox scripts that call platform packages (AstraGym / AstraRL / AstraTune / …), and a **Next.js HUD** observes. Missions train; models play.
+ASTRA is a modular system: a **Lead Agent** plans, a **LoopStateMachine** runs as **Orchestrator**, **CodeGenerator** writes sandbox scripts that call platform packages (AstraGym / AstraRL / AstraTune / AstraPreTrain / …), and a **Next.js HUD** observes. Missions train; models play.
 
-**Interactive / gym-coupled RL** uses **AstraGym** (`gym_id` worlds) and **AstraRL** (`learner_id` learners) under that Orchestrator (§ 2.4–2.5). That includes off-policy SB3 (DQN/SAC/TD3 replay). **Offline / dataset LM post-training** (SFT, DPO, distill, RFT, STAR, RLCD) uses the sibling **AstraTune** package — not AstraRL. **AstraData** + **AstraEval** close the complete flywheel (fuel → train → truth → FailSlice → fuel).
+**Interactive / gym-coupled RL** uses **AstraGym** (`gym_id` worlds) and **AstraRL** (`learner_id` learners) under that Orchestrator (§ 2.4–2.5). That includes off-policy SB3 (DQN/SAC/TD3 replay). **Offline / dataset LM post-training** (SFT, DPO, distill, RFT, STAR, RLCD) uses the sibling **AstraTune** package. **Continued pre-training** uses **AstraPreTrain**: the shipped worker is RPT (`mlx_rpt`, online prefix GRPO). CPT (offline next-token CE on raw `{"text"}`) is reserved in that package and is not a registered worker yet. **AstraData** + **AstraEval** close the complete flywheel (fuel → train → truth → FailSlice → fuel).
 
 ```mermaid
 flowchart LR
@@ -26,6 +26,7 @@ flowchart LR
   Gym[AstraGym]
   RL[AstraRL]
   Tune[AstraTune]
+  Pre[AstraPreTrain]
   Data[AstraData]
   Eval[AstraEval]
 
@@ -38,8 +39,11 @@ flowchart LR
   Sandbox --> Gym
   Sandbox --> RL
   Sandbox --> Tune
+  Sandbox --> Pre
   Gym -->|"worlds_rewards"| RL
   RL -.->|"lora_io"| Tune
+  Pre -.->|"collect_group_grpo_math"| RL
+  Pre -.->|"lora_io"| Tune
   Loop -->|"suite.run"| Eval
   Eval -->|"FailSlice"| Data
   Eval -->|"suite_gate"| Loop
@@ -67,7 +71,7 @@ Plan → generate script → sandbox → evaluate → pivot or stop.
 - **Pivots** escalate when a plateau holds: hyperparameters, then architecture, then algorithm (unless the goal named one), then reward shape. Deep plateau plus a long stretch without a new best is **converged below target** (terminal `stalled`). Reverting a bad architecture restores the checkpoint but still counts as a failed search.
 - **Unnamed RL goals** take the env recipe’s algorithm; a named trainer stays locked.
 - **Warm-start** loads a prior checkpoint only when algorithm and policy tensor shapes match. A smaller net than the best-known architecture is refused until deep plateau.
-- **Fine-tune-remote** missions keep the recipe authoritative. Gym-coupled LM workers (`grpo` / `agrpo` / `opd`) dispatch via `astrarl.make(..., use_execv=True)`; offline LM workers (`sft` / `dpo` / `distill` / `rft` / `star` / `rlcd`) via `astratune.make(..., use_execv=True)`. Pivots may only touch a small per-type sampling or duration safelist so a LoRA warm-start cannot be broken by a hallucinated learning rate or layer count. Recipes one-click dispatch fills empty `target_metric` from recipe `metric_ceiling` / `target_metric`.
+- **Fine-tune-remote** missions keep the recipe authoritative. Gym-coupled LM workers (`grpo` / `agrpo` / `opd`) dispatch via `astrarl.make(..., use_execv=True)`; offline LM workers (`sft` / `dpo` / `distill` / `rft` / `star` / `rlcd`) via `astratune.make(..., use_execv=True)`; continued pre-training (`rpt`) via `astrapretrain.make("mlx_rpt", use_execv=True)`. Pivots may only touch a small per-type sampling or duration safelist so a LoRA warm-start cannot be broken by a hallucinated learning rate or layer count. Recipes one-click dispatch fills empty `target_metric` from recipe `metric_ceiling` / `target_metric`.
 
 ### 2.3. Memory
 
@@ -94,6 +98,7 @@ flowchart LR
   Gym[AstraGym]
   RL[AstraRL]
   Tune[AstraTune]
+  Pre[AstraPreTrain]
   Neither[Neither_hstu_embed_ml_prompt]
   Eval[AstraEval]
 
@@ -103,11 +108,13 @@ flowchart LR
   Sandbox --> Gym
   Sandbox --> RL
   Sandbox --> Tune
+  Sandbox --> Pre
   Sandbox --> Neither
   Sandbox -->|"execv_-m_cli"| Plugin
   Data -->|"dataset_id_rev"| Neither
   Data -->|"fuel"| RL
   Data -->|"fuel"| Tune
+  Data -->|"fuel"| Pre
   Gym --> RL
   Sandbox -->|"checkpoints"| Orch
   Orch -->|"suite.run"| Eval
@@ -118,7 +125,7 @@ flowchart LR
 | Layer | Role on the flywheel |
 |---|---|
 | **AstraData** | Fuel + FailSlice bank (`dataset_id@rev`) |
-| **Train** | AstraGym × AstraRL, AstraTune, or Neither (`hstu` / `embed` / …) |
+| **Train** | AstraGym × AstraRL, AstraTune, AstraPreTrain (shipped: RPT online prefix GRPO; CPT reserved), or Neither (`hstu` / `embed` / …) |
 | **AstraEval** | Truth: `suite.run(ckpt) → {primary, case_ids}`, ceilings, `tournament_seed` |
 | **Orchestrator** | Stamps `dataset_*` / `suite_*`, suite gate, FailSlice → optional `focus_cases` |
 
@@ -128,7 +135,7 @@ Platform packages, product plugins, and recipe packs are § 2.5 — not part of 
 
 ### 2.5. Platform and product
 
-**Astra** is the platform and training center. **Products** are use cases (plugin + prompts / cases / adapters) — not a second training host. Gym-coupled RL → AstraGym × AstraRL; offline LM → AstraTune; fuel/truth → AstraData × AstraEval. Inspired by Gym×RL splits; **not** NVIDIA NeMo / HTTP env servers.
+**Astra** is the platform and training center. **Products** are use cases (plugin + prompts / cases / adapters) — not a second training host. Gym-coupled RL → AstraGym × AstraRL; offline LM post-training → AstraTune; continued pre-training → AstraPreTrain (shipped worker RPT / `mlx_rpt`; CPT reserved); fuel/truth → AstraData × AstraEval. Inspired by Gym×RL splits; **not** NVIDIA NeMo / HTTP env servers.
 
 ```mermaid
 flowchart LR
@@ -178,7 +185,7 @@ python -m astrarl.cli | astratune.cli <cmd> --use-case <name> --workspace <dir> 
 |---|---|---|
 | **A. Hook bag (`make_hooks`)** | `astrarl.cli`: `grpo`, `agrpo`, `opd`; `astratune.cli`: `dpo`, `rlcd` | Astra validates `plugin.make_hooks(cmd)` via `validate_hooks(cmd, hooks)` and runs the platform loop (`run_*`), calling into `hooks.*` for product data, prompts, reward/oracle, eval, and checkpoint wrappers (`astratune.lora_io`). |
 | **B. Harvest runner (`get_runner`)** | `astratune.cli`: `distill`, `rft`, `star` | Astra invokes `plugin.get_runner(cmd)(args)`; the product runs teacher/rejection/STaR harvest and hands tokenized survivors back to `astratune.ce_loop.run_ce_lora_steps(...)`. |
-| **C. Pure SFT (`parse_args` only)** | `astratune.cli`: `sft` | Plugin supplies CLI defaults/paths via `parse_args`; AstraTune runs `run_sft_train(args)` directly over pre-built JSONL. |
+| **C. Pure SFT (`parse_args` only)** | `astratune.cli`: `sft`; `astrapretrain.cli`: `rpt` | Plugin supplies CLI defaults/paths via `parse_args`. AstraTune runs `run_sft_train(args)` over chat JSONL. AstraPreTrain runs `run_rpt_train(args)` over `{"text"}` JSONL. The RPT reward is platform-owned (the corpus is the label). |
 
 STaR: Ensemble Method C stays in the Ensemble pack (`ensemble_star_*`, Pattern B via `get_runner("star")` → `ce_loop`); general CoT demo uses platform recipes `reasoning_star_*` with **`use_case=demo_reasoning` at mission create** — not an Ensemble recipe family.
 
@@ -194,6 +201,7 @@ A task is the objective. An algorithm is the update rule under that task. `task_
 | Reinforcement fine-tuning | GRPO (`grpo`), DPO (`dpo`) |
 | Agentic RL | Agent GRPO (`agrpo`) |
 | Supervised fine-tuning | SFT (`sft`, `mlx_lora`), distillation (`distill`), rejection sampling (`rft`), STaR (`star`) |
+| Continued pre-training | RPT (`rpt` → AstraPreTrain `mlx_rpt`). CPT (offline next-token CE) is reserved in AstraPreTrain and is not a registered worker. |
 | On-policy distillation | OPD (`opd`) |
 | Calibrated decision | RLCD (`rlcd`) |
 | Prompt edit | rule append (`prompt`) |
@@ -201,14 +209,16 @@ A task is the objective. An algorithm is the update rule under that task. `task_
 | Retrieval | embedding (`embed`), reranker (`rerank`) |
 | Generative recommendation | HSTU (`hstu`) |
 
-**Online vs offline (data collection).** *Online* means training uses data the current policy collects during the run (act → reward → update → act again). *Offline* means training uses a fixed logged dataset only — no new env interaction or fresh rollouts in the optimizer loop. Hybrids exist (collect a batch online, then train offline on it). Package ownership is independent of that label (§ 2.5): gym-coupled → AstraRL; offline LM → AstraTune.
+**Online vs offline (data collection).** *Online* means training uses data the current policy collects during the run (act → reward → update → act again). *Offline* means training uses a fixed logged dataset only — no new env interaction or fresh rollouts in the optimizer loop. Hybrids exist (collect a batch online, then train offline on it). Package ownership is independent of that label (§ 2.5): gym-coupled → AstraRL; offline LM post-training → AstraTune; corpus pre-training → AstraPreTrain.
 
 | Mode | In ASTRA | Package | Notes |
 |---|---|---|---|
-| **Online** | Env: PPO, A2C; LM: GRPO, Agent GRPO (`agrpo`); OPD (student rollouts) | AstraRL | On-policy samples from the live policy each step |
+| **Online** | Env: PPO, A2C; LM: GRPO, Agent GRPO (`agrpo`); OPD (student rollouts); RPT (prefix rollouts) | AstraRL for gym-coupled workers; AstraPreTrain for RPT (reuses AstraRL `collect_group` + `grpo_math`) | On-policy samples from the live policy each step |
 | **Offline** | Env: DQN/SAC/TD3 (replay) | AstraRL | Replay buffer, but still `astragym` × `sb3_*` |
 | **Offline** | LM: DPO, SFT, distill, RFT survivors, STaR JSONL, RLCD `--cases` | AstraTune | Fixed preference pairs / labeled JSONL; no AstraGym |
 | **Mixed** | DPO can *harvest* pairs online then optimize offline; RFT samples then SFT | AstraTune | Collection ≠ the loss; workers stay dataset-family |
+
+AstraPreTrain owns continued pre-training. The shipped worker is RPT: online GRPO on corpus prefixes. Sample a group of traces, reward 1 only when the predicted continuation is an exact token-boundary prefix of the ground-truth text, and update with `grpo_loss_single`. The goal metric is held-out reward rate (`Reward rate: p% (n/total)`), parsed by `_REWARD_RATE_RE`. RPT reuses AstraRL `collect_group` and `grpo_math` and stays `mlx_rpt`. Routing GRPO stays `mlx_grpo_routing`. CPT — offline full-sequence cross-entropy on raw `{"text"}` rows — is the reserved sibling in the same package and has no `task_type` yet.
 
 Language-model PPO is not a reinforcement fine-tuning algorithm. PPO runs only as environment RL (including the AgentGym MLP policy). Rejection sampling (`rft`) keeps oracle-correct student completions and runs SFT on them. GRPO is **online** RL: scores on-policy **single-turn** rollouts with the routing oracle and a group-relative advantage. Agent GRPO (`agrpo`) is **online multi-turn** tool RL: K trajectories in AgentGym text (or e2e stubs), trajectory-level reward, GRPO over assistant turns — not routing `score_completion`. DPO is **offline** preference learning via AstraTune (`mlx_dpo`): the same oracle labels chosen/rejected pairs, then a preference loss trains on that set (no policy-gradient step on live rollouts). RLCD (AstraTune `mlx_rlcd`) trains a calibrated distribution over declared option strings after `Answer:` with a Brier (or log) score; Choice-facing runs use fixed `--cases` JSONL (offline data) with empty-rationale stage 1 to match live readout. Live Choice endpoints that post an empty rationale should use recipes with `empty_rationale: true`.
 
@@ -272,11 +282,11 @@ flowchart LR
 |---|---|---|
 | `finetune_dir` | `/Users/kewang/finetune` | Workspace cwd + product data; parent often on `PYTHONPATH` for the plugin |
 | `python_bin` | `/Users/kewang/finetune-env/bin/python` | MLX + pip-installed platform packages (`os.execv` target) |
-| `astra_pkg_root` | `/Users/kewang/astra-pkg` | `sys.path.insert` before `import astrarl` / `astratune` |
+| `astra_pkg_root` | `/Users/kewang/astra-pkg` | `sys.path.insert` before `import astrarl` / `astratune` / `astrapretrain` |
 | `use_case` | importable module | Product `UseCasePlugin` — bound at **mission create** (`MissionCreate.use_case`, goal marker `use_case: …` / `--use-case …`, or Lead Agent from the product named in the goal). Not recipe HP. |
 | `ASTRA_USE_CASE` | env (optional) | Last-resort bare-CLI fallback when `--use-case` was omitted; **not** the mission product binding. |
 
-Resolution for `astra_pkg_root`: recipe HP `astra_pkg_root` → env `ASTRA_PKG_ROOT` (`settings.pkg_root`) → `/Users/kewang/astra-pkg`. Facade call is `astratune.make` / `astrarl.make(..., use_execv=True).learn()` — the wrapper process image is replaced by `python -m astrarl.cli` / `astratune.cli` (same pid), which loads the product plugin via plan-baked `--use-case` (or `ASTRA_USE_CASE` only if unset). Batch size is clamped to the split. Loss-like metrics are lower-is-better.
+Resolution for `astra_pkg_root`: recipe HP `astra_pkg_root` → env `ASTRA_PKG_ROOT` (`settings.pkg_root`) → `/Users/kewang/astra-pkg`. Facade call is `astratune.make` / `astrarl.make` / `astrapretrain.make(..., use_execv=True).learn()` — the wrapper process image is replaced by `python -m astrarl.cli` / `astratune.cli` / `astrapretrain.cli` (same pid), which loads the product plugin via plan-baked `--use-case` (or `ASTRA_USE_CASE` only if unset). RPT with an empty use-case uses the platform parser and the packaged smoke corpus. Batch size is clamped to the split. Loss-like metrics are lower-is-better.
 
 **Chaining.** SFT → DPO (and similar) is two missions. The second warm-starts the first’s adapter; trainers read LoRA shape from the adapter config rather than trusting the planner.
 

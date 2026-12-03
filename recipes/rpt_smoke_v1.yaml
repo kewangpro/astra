@@ -1,0 +1,38 @@
+name: rpt_smoke_v1
+version: "1.0.0"
+created_at: "2026-12-02"
+task_type: rpt
+learner_id: mlx_rpt
+domain: nlp
+description: >
+  Platform RPT smoke. A handful of {"text"} prefixes, G=2, short completions.
+  Path-verify only — trivial reward-rate target. The corpus ships inside
+  astrapretrain/data/rpt_smoke.jsonl and is used when --data is not a file.
+
+target_metric:
+  reward_rate: 0.01
+
+metric_ceiling:
+  reward_rate: 1.0
+
+hyperparameters:
+  base_model: mlx-community/gemma-3-1b-it-4bit
+  finetune_dir: /Users/kewang/finetune
+  python_bin: /Users/kewang/finetune-env/bin/python
+  astra_pkg_root: /Users/kewang/astra-pkg
+  no_adapter: true
+  data: rpt_smoke.jsonl
+  num_generations: 2
+  temp: 0.8
+  max_tokens: 32
+  eval_max_tokens: 32
+  num_layers: 4
+  lora_rank: 8
+  lora_scale: 20.0
+  lora_dropout: 0.0
+  iters: 1
+  learning_rate: 0.00001
+  steps_per_eval: 1
+  val_split: 0.25
+  min_context_chars: 24
+  continuation_chars: 16

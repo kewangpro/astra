@@ -1137,6 +1137,44 @@ learner = astratune.make(
 learner.learn()
 """
 
+_RPT_REMOTE_WRAPPER = """\
+import os
+import sys
+
+os.chdir("{finetune_dir}")
+sys.path.insert(0, "{finetune_dir}")
+sys.path.insert(0, "{astra_pkg_root}")
+os.makedirs("{checkpoint_dir}", exist_ok=True)
+
+import astrapretrain
+
+learner = astrapretrain.make(
+    "mlx_rpt",
+    finetune_dir="{finetune_dir}",
+    use_case="{use_case}",
+    python_bin="{python_bin}",
+    use_execv=True,
+    model="{base_model}",
+    data="{dataset_path}",
+    save_dir="{checkpoint_dir}",
+    num_layers={num_layers},
+    lora_rank={lora_rank},
+    lora_dropout={lora_dropout},
+    lora_scale={lora_scale},
+    learning_rate={learning_rate},
+    iters={iters},
+    num_generations={num_generations},
+    temp={temp},
+    max_tokens={max_tokens},
+    eval_max_tokens={eval_max_tokens},
+    steps_per_eval={steps_per_eval},
+    val_split={val_split},
+    no_adapter={no_adapter},
+    {resume_adapter_kwarg}
+)
+learner.learn()
+"""
+
 # Canned remote AstraTune facade wrappers (no coder LLM).
 # Path/chdir + astra_pkg_root before import (pip install -e; mirrors removed).
 _DPO_REMOTE_WRAPPER = """\
@@ -2469,6 +2507,8 @@ _ENV_RECIPE: dict = {
     "ensemble_prompt_v1": "ensemble_prompt_v1.yaml",
     "ensemble_post_training_v1": "ensemble_post_training_v1.yaml",
     "ensemble_star_v1": "ensemble_star_v1.yaml",
+    "rpt": "rpt_smoke_v1.yaml",
+    "rpt_smoke_v1": "rpt_smoke_v1.yaml",
 }
 
 # Product-neutral stem suffixes for default_recipe_for_task (no product name).
@@ -2481,6 +2521,7 @@ _TASK_RECIPE_SUFFIX: dict[str, str] = {
     "rft": "rft_v1",
     "rlcd": "rlcd_v1",
     "star": "star_v1",
+    "rpt": "rpt_v1",
     "prompt": "prompt_v1",
     "embed": "embed_v1",
     "rerank": "rerank_v1",
@@ -2846,7 +2887,7 @@ def _resolve_hyperparams(
             recipe = _load_recipe_for_env(_stem, algorithm)
     recipe_hp = recipe.get("hyperparameters", {})
     task_type = recipe.get("task_type", env_id)
-    if env_id in ("dpo", "grpo", "agrpo", "distill", "rft", "opd", "rlcd", "prompt", "ensemble_sft_v1", "ensemble_sft_1b_v5", "ensemble_grpo_1b_v1", "ensemble_sft_specialist_ds_v1", "ensemble_sft_specialist_secretary_v1", "ensemble_embed_v1", "embed", "ensemble_rerank_v1", "rerank", "hstu_ml1m_v1", "hstu", "star", "ensemble_star_v1", "ensemble_rlcd_v1", "ensemble_rlcd_focus_v1", "ensemble_decision_foundation_v1", "ensemble_decision_foundation_continue_v1", "ensemble_decision_specialize_v1", "ensemble_decision_specialize_focus_v1", "ensemble_decision_from_scratch_v1", "agent_gym_agrpo_v1", "agent_gym_agrpo_smoke_v1", "ensemble_agent_grpo_v1") or task_type in ("dpo", "grpo", "agrpo", "distill", "rft", "opd", "rlcd", "prompt", "star", "embed", "rerank", "hstu"):
+    if env_id in ("dpo", "grpo", "agrpo", "distill", "rft", "opd", "rlcd", "prompt", "ensemble_sft_v1", "ensemble_sft_1b_v5", "ensemble_grpo_1b_v1", "ensemble_sft_specialist_ds_v1", "ensemble_sft_specialist_secretary_v1", "ensemble_embed_v1", "embed", "ensemble_rerank_v1", "rerank", "hstu_ml1m_v1", "hstu", "star", "ensemble_star_v1", "ensemble_rlcd_v1", "ensemble_rlcd_focus_v1", "ensemble_decision_foundation_v1", "ensemble_decision_foundation_continue_v1", "ensemble_decision_specialize_v1", "ensemble_decision_specialize_focus_v1", "ensemble_decision_from_scratch_v1", "agent_gym_agrpo_v1", "agent_gym_agrpo_smoke_v1", "ensemble_agent_grpo_v1") or task_type in ("dpo", "grpo", "agrpo", "distill", "rft", "opd", "rlcd", "prompt", "star", "rpt", "embed", "rerank", "hstu"):
         # Recipe is authoritative for everything except the small sampling-diversity
         # safelist above — no plan/pivot override allowed for anything else. These are
         # LoRA/optimizer settings tuned against a specific warm-start adapter;
@@ -3109,6 +3150,13 @@ class CodeGenerator:
                 code = _SFT_REMOTE_WRAPPER.format(**sft_ctx)
             else:
                 code = _CANONICAL_SFT_RUNNER.format(**sft_ctx)
+        elif active_task == "rpt":
+            code = _RPT_REMOTE_WRAPPER.format(
+                **self._build_rpt_context(
+                    mission_id, plan, checkpoint_dir, current_iteration,
+                    warm_start_adapter=warm_start_adapter,
+                )
+            )
         elif active_task == "rlcd":
             # Canned wrapper. _build_user_prompt already formatted it from the
             # recipe; do not ask the coder model to reimplement the readout.
@@ -3834,6 +3882,60 @@ class CodeGenerator:
             "resume_adapter_kwarg": resume_adapter_kwarg,
             "astra_pkg_root": _resolve_astra_pkg_root(hp),
             "use_case": _resolve_use_case(hp),
+        }
+
+    def _build_rpt_context(
+        self,
+        mission_id: str,
+        plan: dict,
+        checkpoint_dir: str,
+        current_iteration: int = 0,
+        warm_start_adapter: Optional[str] = None,
+    ) -> dict:
+        recipe_key = plan.get("recipe") or "rpt"
+        hp = _resolve_hyperparams(
+            recipe_key, plan.get("hyperparameters", {}),
+            warm_start_adapter=warm_start_adapter,
+        )
+        raw_model = str(hp.get("base_model", ""))
+        base_model = raw_model if "/" in raw_model else "mlx-community/gemma-3-1b-it-4bit"
+        resume_path = (
+            warm_start_adapter
+            or hp.get("adapter")
+            or ""
+        )
+        # A chained adapter must win over the smoke recipe's no_adapter flag.
+        # RPT's CLI flag is --adapter (not SFT's --resume-adapter-file).
+        if resume_path:
+            no_adapter = "False"
+            adapter_kwarg = f'adapter="{resume_path}",'
+        else:
+            no_adapter = "True" if hp.get("no_adapter") else "False"
+            adapter_kwarg = ""
+        return {
+            "base_model": base_model,
+            "dataset_path": hp.get("data") or hp.get("dataset_path") or "rpt_smoke.jsonl",
+            "finetune_dir": hp.get("finetune_dir", "/Users/kewang/finetune"),
+            "python_bin": hp.get("python_bin", "/Users/kewang/finetune-env/bin/python"),
+            "num_layers": hp.get("num_layers", 4),
+            "lora_rank": hp.get("lora_rank", 8),
+            "lora_scale": hp.get("lora_scale", 20.0),
+            "lora_dropout": hp.get("lora_dropout", 0.0),
+            "learning_rate": hp.get("learning_rate", 1e-5),
+            "iters": hp.get("iters", 1),
+            "num_generations": hp.get("num_generations", 2),
+            "temp": hp.get("temp", 0.8),
+            "max_tokens": hp.get("max_tokens", 32),
+            "eval_max_tokens": hp.get("eval_max_tokens", hp.get("max_tokens", 32)),
+            "steps_per_eval": hp.get("steps_per_eval", 1),
+            "val_split": hp.get("val_split", 0.25),
+            "no_adapter": no_adapter,
+            "resume_adapter_kwarg": adapter_kwarg,
+            "checkpoint_dir": checkpoint_dir,
+            "astra_pkg_root": _resolve_astra_pkg_root(hp),
+            "use_case": _resolve_use_case(hp),
+            "mission_id": mission_id,
+            "iteration": current_iteration,
         }
 
     def _build_star_context(

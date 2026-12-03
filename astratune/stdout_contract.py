@@ -25,6 +25,9 @@ Metric contracts (required for charts / goal)
   (``_GRPO_LOSS_RE``; loss may be negative sentinel, e.g. ``-1.0000``)
 * ``=== Epoch N/M done  avg_loss={float} ===`` — DPO epoch summary (``avg_loss`` series)
 * ``Iter {i}: Train loss {float}`` / ``Val loss`` — mlx_lm.lora / SFT style
+* ``Reward rate: X.X% (n/total)`` — AstraPreTrain RPT held-out prefix accuracy
+  (goal ``reward_rate``; ``_REWARD_RATE_RE``). RPT also prints ``Eval every N steps``
+  and per-step ``Step {i}/{n} | loss={float} | …`` (same pipe shape as GRPO).
 
 Recommended banners (mirrored as log; not a visibility gate)
 ------------------------------------------------------------

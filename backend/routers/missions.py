@@ -131,6 +131,12 @@ def _infer_task_type_from_goal(goal: str, default: str = "rl") -> str:
         or "multiturn tool" in g
     ):
         return "agrpo"
+    if (
+        re.search(r"\brpt\b", g)
+        or "reinforcement pretrain" in g
+        or "reinforcement pre-train" in g
+    ):
+        return "rpt"
     if re.search(r"\bgrpo\b", g):
         return "grpo"
     if "prompt" in g and any(k in g for k in ("optimi", "variant", "conductor", "routing")):

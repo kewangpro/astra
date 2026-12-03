@@ -257,7 +257,7 @@ class CodeSafetyClassifier:
         # Static auto-approve for train/eval wrappers: Astra -m CLIs, bare_eval,
         # or local specialist scripts — no network calls.
         _known_train_dispatch = re.search(
-            r"astrarl\.cli|astratune\.cli|"
+            r"astrarl\.cli|astratune\.cli|astrapretrain\.cli|"
             # Legacy product script names (pre–training-center); still auto-approve
             # if an old wrapper is healed/replayed from disk.
             r"(?:dpo|grpo|agent_grpo|distill|rft|opd|rlcd|sft|star)_train\.py|"
@@ -280,11 +280,11 @@ class CodeSafetyClassifier:
         # → python -m astrarl.cli / astratune.cli
         if (
             not has_any_request
-            and re.search(r"\b(?:astrarl|astratune)\.make\s*\(", code_only)
+            and re.search(r"\b(?:astrarl|astratune|astrapretrain)\.make\s*\(", code_only)
             and re.search(r"use_execv\s*=\s*True", code_only)
             and re.search(
                 r"mlx_grpo_routing|mlx_grpo_traj|mlx_opd|mlx_sft|mlx_dpo|mlx_distill|"
-                r"mlx_rft|mlx_star|mlx_rlcd|astrarl\.cli|astratune\.cli",
+                r"mlx_rft|mlx_star|mlx_rlcd|mlx_rpt|astrarl\.cli|astratune\.cli|astrapretrain\.cli",
                 script,
             )
         ):
