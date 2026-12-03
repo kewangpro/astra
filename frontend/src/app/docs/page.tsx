@@ -120,8 +120,13 @@ const TASKS: Task[] = [
     id: "continued-pre-training",
     task: "Continued pre-training",
     summary:
-      "AstraPreTrain trains on raw corpus text. The shipped worker is RPT: online GRPO on prefixes. The reward is 1 only when the predicted continuation is an exact token-boundary prefix of the ground-truth text. The update reuses AstraRL collect_group and grpo_math. Routing GRPO stays mlx_grpo_routing. CPT (offline next-token cross-entropy) is reserved in this package and is not a goal-bar worker.",
+      "AstraPreTrain trains on raw corpus text. CPT is offline full-sequence cross-entropy: every token of a {\"text\"} document is a target, and the goal metric is held-out eval loss. RPT is online GRPO on prefixes: the reward is 1 only when the predicted continuation is an exact token-boundary prefix of the ground-truth text. RPT reuses AstraRL collect_group and grpo_math. Routing GRPO stays mlx_grpo_routing.",
     algorithms: [
+      {
+        name: "CPT",
+        taskType: "cpt",
+        body: "Offline: LoRA cross-entropy on raw corpus text with the prompt unmasked (AstraPreTrain mlx_cpt). The goal metric is held-out eval_loss, the same tail as SFT. Chat prompt/completion fitting stays on the SFT worker.",
+      },
       {
         name: "RPT",
         taskType: "rpt",
@@ -224,7 +229,7 @@ export default function DocsPage() {
           A task is the objective. An algorithm is the update rule under that task.
           The goal bar selects the algorithm; <span className="text-[#14b8a6]">task_type</span> is
           the worker that runs it. Gym-coupled RL is AstraGym × AstraRL; offline LM is
-          AstraTune; continued pre-training is AstraPreTrain (RPT shipped, CPT reserved);
+          AstraTune; continued pre-training is AstraPreTrain (CPT offline CE, RPT online prefix GRPO);
           fuel/truth are AstraData + AstraEval (complete flywheel).
         </p>
       </div>

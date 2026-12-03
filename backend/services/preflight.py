@@ -139,7 +139,7 @@ class PreflightChecker:
             or os.environ.get("ASTRA_USE_CASE", "").strip()
         )
         imports = "import astrarl.cli, astratune.cli, astra_plugin"
-        if task_type == "rpt":
+        if task_type in ("rpt", "cpt"):
             imports = "import astrarl.cli, astratune.cli, astrapretrain.cli, astra_plugin"
         remote_cmd = (
             f"{python_bin} -c "

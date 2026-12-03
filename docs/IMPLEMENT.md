@@ -18,7 +18,7 @@ This document outlines the architectural implementation roadmap for `ASTRA` in *
 | **Epoch 10: AstraTune** | Offline LM platform sibling; LoRA I/O + SFT/DPO math; canned facades; pip-only Mini; product-neutral packs; HUD metric accuracy; flywheel event stream | 114–122, 124–125 | 11 | ✅ |
 | **Epoch 11: Complete flywheel** | AstraData + AstraEval; suite gate; FailSlice → focus_cases; Eval-owned tournament seeds | 123 | 1 | ✅ |
 | **Epoch 12: LoRA Champion UX** | Mini prompt infer on `/models/{id}`; LM tournament arenas (`routing` / `nlp`); operator logging | 129 | 1 | ✅ |
-| **Epoch 13: AstraPreTrain** | Continued pre-training package; shipped RPT (`mlx_rpt`) prefix GRPO; CPT reserved (no `task_type` yet) | 130 | 1 | ✅ |
+| **Epoch 13: AstraPreTrain** | Continued pre-training: CPT (`mlx_cpt`, `eval_loss`) and RPT (`mlx_rpt`, reward rate); smokes `cpt_smoke_v1` / `rpt_smoke_v1` | 130 | 1 | ✅ |
 
 Epochs 7, 9, 10, 11, 12, and 13 are intentionally shorter **architecture / product-surface** milestones; Epochs 3–6 absorb the former “continuity” band.
 
@@ -37,7 +37,7 @@ Living detail for DESIGN §2.5. Phase history below may still cite pre-cutover p
 | **AstraGym** | `astragym/` | Worlds: `reset` / `step`, rewards, eval (`gym_id`) |
 | **AstraRL** | `astrarl/` | Online learners + `python -m astrarl.cli`; rollout, DAPO-lite, math |
 | **AstraTune** | `astratune/` | Offline LM + `python -m astratune.cli`; losses, `ce_loop`, shared `lora_io` |
-| **AstraPreTrain** | `astrapretrain/` | Continued pre-training + `python -m astrapretrain.cli`. Shipped: RPT (`mlx_rpt`) — prefix GRPO via AstraRL `collect_group` / `grpo_math` and AstraTune `lora_io`. CPT (offline full-sequence CE) is reserved and has no worker yet. |
+| **AstraPreTrain** | `astrapretrain/` | Continued pre-training + `python -m astrapretrain.cli`. CPT (`mlx_cpt`): full-sequence CE on `{"text"}` via `mlx_lm.lora` (`mask_prompt` false), goal `eval_loss`. RPT (`mlx_rpt`): prefix GRPO via AstraRL `collect_group` / `grpo_math` and AstraTune `lora_io`, goal `reward_rate`. |
 | **AstraData** | `astradata/` | `dataset_id@rev` registry, FailSlice bank, HSTU builders |
 | **AstraEval** | `astraeval/` | `suite.run(ckpt) → {primary, case_ids}`, ceilings, FailSlice emit, `tournament_seed` |
 | **astra_plugin** | `astra_plugin/` | `UseCasePlugin`, `load_use_case`, `validate_hooks` |
@@ -48,7 +48,7 @@ Living detail for DESIGN §2.5. Phase history below may still cite pre-cutover p
 |---|---|
 | **AstraRL In** | `sb3_*`, `mlx_grpo_*`, `mlx_opd` |
 | **AstraTune In** | `dpo`, `sft`, `mlx_lora`, `distill`, `rft`, `star`, `rlcd` |
-| **AstraPreTrain In** | `rpt` (`mlx_rpt`). CPT is not a worker yet. |
+| **AstraPreTrain In** | `cpt` (`mlx_cpt`), `rpt` (`mlx_rpt`) |
 | **Neither** | `prompt`, `embed`, `rerank`, `hstu`, `ml` |
 
 ### `gym_id` × `learner_id`
@@ -71,9 +71,10 @@ Living detail for DESIGN §2.5. Phase history below may still cite pre-cutover p
 
 | Continued pre-training `task_type` | AstraPreTrain `learner_id` | Goal metric |
 |---|---|---|
-| `rpt` | `mlx_rpt` | held-out `reward_rate` (prefix accuracy). Routing `bare_eval` is not the gate. |
+| `cpt` | `mlx_cpt` | held-out `eval_loss` (full-sequence CE). Routing `bare_eval` is not the gate. Smoke: `cpt_smoke_v1`. |
+| `rpt` | `mlx_rpt` | held-out `reward_rate` (prefix accuracy). Routing `bare_eval` is not the gate. Smoke: `rpt_smoke_v1`. |
 
-**Ids.** Gym: `gymnasium:<env_id>`, `agent_gym_vector`, `agent_gym_text`, `e2e_stubs`, `routing_prompt`. RL: `sb3_{ppo,dqn,a2c,sac,td3}`, `mlx_grpo_routing`, `mlx_grpo_traj`, `mlx_opd`. Tune: `mlx_sft`, `mlx_dpo`, `mlx_distill`, `mlx_rft`, `mlx_star`, `mlx_rlcd`. PreTrain: `mlx_rpt`.
+**Ids.** Gym: `gymnasium:<env_id>`, `agent_gym_vector`, `agent_gym_text`, `e2e_stubs`, `routing_prompt`. RL: `sb3_{ppo,dqn,a2c,sac,td3}`, `mlx_grpo_routing`, `mlx_grpo_traj`, `mlx_opd`. Tune: `mlx_sft`, `mlx_dpo`, `mlx_distill`, `mlx_rft`, `mlx_star`, `mlx_rlcd`. PreTrain: `mlx_cpt`, `mlx_rpt`.
 
 ### Plugin bind (`astra_plugin`)
 
@@ -86,6 +87,7 @@ Products do not own train entrypoints. They export `UseCasePlugin` (`make_hooks`
    - **Hook bag (`grpo`, `agrpo`, `opd`, `dpo`, `rlcd`):** `validate_hooks(command, plugin.make_hooks(command))` against `HOOK_ATTRS_BY_COMMAND` → platform `run_*` loop.
    - **Harvest runner (`distill`, `rft`, `star`):** `plugin.get_runner(command)(args)` → product harvest → `astratune.ce_loop.run_ce_lora_steps`.
    - **Pure SFT (`sft`):** `astratune.train_sft.run_sft_train(args)` directly over dataset JSONL.
+   - **CPT (`cpt`):** `astrapretrain.train_cpt.run_cpt_train(args)` over `{"text"}` JSONL. Loss is full-sequence (`mask_prompt` false). Goal line is mlx_lm `Iter N: Val loss`, plus `Eval every N steps`. With no `--use-case`, the platform parser uses `astrapretrain/data/cpt_smoke.jsonl`.
    - **RPT (`rpt`):** `astrapretrain.train_rpt.run_rpt_train(args)` over `{"text"}` JSONL. A product plugin may `parse_args` for the data path only. The prefix-match reward is platform-owned. With no `--use-case`, the platform parser uses the packaged smoke corpus.
 
 Legacy `astrarl.plugins.RewardPlugin` / `astratune.plugins.DatasetPlugin` are step-loop helpers — not the CLI contract. Full call-chain diagram: [DESIGN.md §2.5](DESIGN.md#plugin-call-chain-astra_plugin).
@@ -96,11 +98,11 @@ Astra `recipes/` is **platform-only**. Product YAML (e.g. Ensemble `astra_recipe
 
 ### Facades and Mini packaging
 
-Gym-coupled: `astrarl.make(..., use_execv=True).learn()`. Offline LM: `astratune.make(..., use_execv=True).learn()`. Continued pre-training: `astrapretrain.make("mlx_rpt", use_execv=True).learn()`. Each `os.execv`s into `python -m astrarl.cli` / `astratune.cli` / `astrapretrain.cli` (same pid). Gym-coupled and Tune hook-bag commands then `load_use_case` + `validate_hooks` → `run_*`. RPT with an empty use-case skips the plugin and uses the platform parser. Healer must not rewrite facades into SB3/gym scripts on `ModuleNotFoundError`.
+Gym-coupled: `astrarl.make(..., use_execv=True).learn()`. Offline LM: `astratune.make(..., use_execv=True).learn()`. Continued pre-training: `astrapretrain.make("mlx_cpt"|"mlx_rpt", use_execv=True).learn()`. Each `os.execv`s into `python -m astrarl.cli` / `astratune.cli` / `astrapretrain.cli` (same pid). Gym-coupled and Tune hook-bag commands then `load_use_case` + `validate_hooks` → `run_*`. CPT and RPT with an empty use-case skip the plugin and use the platform parser. Healer must not rewrite facades into SB3/gym scripts on `ModuleNotFoundError`.
 
-AstraRL runtime: `train_grpo_routing` / `train_grpo_traj` / `train_opd`, rollout, DAPO-lite, `grpo_math` / `opd_math`. Flags: `--rollout-backend mlx|openai`, `--rollout-base-url`, `--clip-epsilon-low`/`high`, `--dynamic-sample-retries` (0 = off). AstraTune: `train_dpo` / `train_sft` / `train_rlcd`, `ce_loop`, **`lora_io` shared with AstraRL MLX and AstraPreTrain**. AstraPreTrain: `train_rpt` calls `collect_group` + `grpo_loss_single`; goal line `Reward rate: p% (n/total)` plus `Eval every N steps`.
+AstraRL runtime: `train_grpo_routing` / `train_grpo_traj` / `train_opd`, rollout, DAPO-lite, `grpo_math` / `opd_math`. Flags: `--rollout-backend mlx|openai`, `--rollout-base-url`, `--clip-epsilon-low`/`high`, `--dynamic-sample-retries` (0 = off). AstraTune: `train_dpo` / `train_sft` / `train_rlcd`, `ce_loop`, **`lora_io` shared with AstraRL MLX and AstraPreTrain**. AstraPreTrain: `train_cpt` calls `mlx_lm.lora` with `mask_prompt` false (goal `Iter N: Val loss`); `train_rpt` calls `collect_group` + `grpo_loss_single` (goal `Reward rate: p% (n/total)`). Both print `Eval every N steps`.
 
-**Mini triad:** `~/astra-pkg` (editable `pip install -e` tree: gym/rl/tune/pretrain/plugin/data/eval) + workspace `~/finetune` (cwd, product plugin) + `~/finetune-env` (MLX Python). Not a full Orchestrator HUD/DB checkout. Path knobs: `finetune_dir` / `python_bin` / `astra_pkg_root` (recipe → `ASTRA_PKG_ROOT` → `/Users/kewang/astra-pkg`). Preflight: `import astrarl.cli, astratune.cli, astra_plugin` (+ `astrapretrain.cli` when `task_type` is `rpt`, + use-case module) and local `astradata` / `astraeval`. Recipes may set `gym_id` + `learner_id` + `dataset_id`/`dataset_rev` + `eval_suite`/`suite_rev`; else infer gym/learner from `task_type` / `env_id` / algorithm. Create rejects over-**suite**-ceiling targets when `eval_suite` is set (else recipe `metric_ceiling`). Platform smoke: `recipes/rpt_smoke_v1.yaml` (G=2, short `max_tokens`, trivial `reward_rate` target, packaged `astrapretrain/data/rpt_smoke.jsonl`).
+**Mini triad:** `~/astra-pkg` (editable `pip install -e` tree: gym/rl/tune/pretrain/plugin/data/eval) + workspace `~/finetune` (cwd, product plugin) + `~/finetune-env` (MLX Python). Not a full Orchestrator HUD/DB checkout. Path knobs: `finetune_dir` / `python_bin` / `astra_pkg_root` (recipe → `ASTRA_PKG_ROOT` → `/Users/kewang/astra-pkg`). Preflight: `import astrarl.cli, astratune.cli, astra_plugin` (+ `astrapretrain.cli` when `task_type` is `cpt` or `rpt`, + use-case module) and local `astradata` / `astraeval`. Recipes may set `gym_id` + `learner_id` + `dataset_id`/`dataset_rev` + `eval_suite`/`suite_rev`; else infer gym/learner from `task_type` / `env_id` / algorithm. Create rejects over-**suite**-ceiling targets when `eval_suite` is set (else recipe `metric_ceiling`). Platform smokes: `recipes/cpt_smoke_v1.yaml` (full-sequence CE, trivial `eval_loss` ceiling, packaged `astrapretrain/data/cpt_smoke.jsonl`) and `recipes/rpt_smoke_v1.yaml` (G=2, short `max_tokens`, trivial `reward_rate` target, packaged `astrapretrain/data/rpt_smoke.jsonl`).
 
 ---
 
@@ -3159,6 +3161,6 @@ Reinforcement pre-training (arXiv 2506.08007) as a first-class worker. Routing G
 - [x] **Loop** — `train_rpt.py` builds prefix cases from `{"text"}` JSONL, scores with a platform `PrefixRewardPlugin`, and updates via `astrarl.mlx_grpo_step.collect_group` + `grpo_loss_single`. Flat groups skip the update. LoRA I/O is `astratune.lora_io`.
 - [x] **Orchestrator** — task Continued pre-training, worker `rpt`. Remote finetune set, no crystallize, canned `_RPT_REMOTE_WRAPPER`. Goal metric is held-out `reward_rate` (`_REWARD_RATE_RE`), not `eval_loss` and not routing `bare_eval`. Goal keywords: `rpt`, "reinforcement pretrain" / "reinforcement pre-train".
 - [x] **Smoke** — `recipes/rpt_smoke_v1.yaml`: `learner_id: mlx_rpt`, `num_generations: 2`, `max_tokens: 32`, `iters: 1`, `target_metric.reward_rate: 0.01`. Corpus: `astrapretrain/data/rpt_smoke.jsonl`.
-- [x] **CPT** — reserved as the offline full-sequence CE sibling in AstraPreTrain. No `task_type: cpt` and no `mlx_cpt` trainer in this phase.
+- [x] **CPT** — `task_type: cpt` / `mlx_cpt`. Offline full-sequence CE on `{"text"}` (`mask_prompt` false). Goal is tailed `eval_loss`. Smoke `recipes/cpt_smoke_v1.yaml`. Chat SFT stays `mlx_sft`.
 - [x] **Docs** — DESIGN §1–§2.6, IMPLEMENT platform contracts, PRD §4.19/§4.23, UX_SPEC goal bar / completed tabs / §2.6, README package table, `/docs`.
 - [x] **Tests** — `tests/unit/test_rpt.py` (prefix reward, flat skip, mixed `grpo_loss_single`, facade argv, wrapper safety). Catalog enum includes `rpt`.

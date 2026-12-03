@@ -34,7 +34,10 @@ const TASK_GROUPS: { label: string; options: { value: string; label: string }[] 
   },
   {
     label: "Continued pre-training",
-    options: [{ value: "rpt", label: "RPT" }],
+    options: [
+      { value: "cpt", label: "CPT" },
+      { value: "rpt", label: "RPT" },
+    ],
   },
   {
     label: "On-policy distillation",

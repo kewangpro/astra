@@ -20,7 +20,7 @@ def test_catalog_matches_the_task_algorithm_table():
             ("SFT", "sft"), ("SFT", "mlx_lora"), ("distillation", "distill"),
             ("rejection sampling", "rft"), ("STaR", "star"),
         ]),
-        ("Continued pre-training", [("RPT", "rpt")]),
+        ("Continued pre-training", [("CPT", "cpt"), ("RPT", "rpt")]),
         ("On-policy distillation", [("OPD", "opd")]),
         ("Calibrated decision", [("RLCD", "rlcd")]),
         ("Prompt edit", [("rule append", "prompt")]),

@@ -57,6 +57,7 @@ TASK_GROUPS: tuple[TaskGroup, ...] = (
     TaskGroup(
         "Continued pre-training",
         (
+            Algorithm("CPT", "cpt"),
             Algorithm("RPT", "rpt"),
         ),
     ),

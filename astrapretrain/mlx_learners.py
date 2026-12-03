@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 ENTRYPOINTS = {
+    "mlx_cpt": "cpt",
     "mlx_rpt": "rpt",
 }
 

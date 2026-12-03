@@ -1,8 +1,9 @@
 """AstraPreTrain — continued pre-training workers.
 
-Owns corpus-fuelled LM pre-training: offline next-token CE (CPT) and online
-prefix GRPO (RPT). CPT shares AstraTune's LoRA I/O; RPT reuses AstraRL's
-``collect_group`` and ``grpo_math`` and does not become routing GRPO.
+Owns corpus-fuelled LM pre-training: offline full-sequence CE (CPT, ``mlx_cpt``)
+and online prefix GRPO (RPT, ``mlx_rpt``). CPT calls ``mlx_lm.lora`` with the
+prompt unmasked. RPT reuses AstraRL's ``collect_group`` and ``grpo_math``.
+Routing GRPO stays in AstraRL.
 """
 from __future__ import annotations
 

@@ -1,7 +1,8 @@
 """AstraPreTrain CLI.
 
-``python -m astrapretrain.cli rpt`` trains reinforcement pre-training.
-A product plugin may ``parse_args`` for the data path and template only.
+``python -m astrapretrain.cli cpt`` is offline full-sequence CE.
+``python -m astrapretrain.cli rpt`` is reinforcement pre-training.
+A product plugin may ``parse_args`` for the data path only.
 With no ``--use-case``, the platform parser runs the packaged smoke corpus.
 """
 from __future__ import annotations
@@ -11,6 +12,38 @@ import os
 import sys
 
 from astra_plugin import ensure_workspace_on_path, load_use_case
+
+
+def cpt_parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    p = argparse.ArgumentParser(prog="astrapretrain.cli cpt")
+    p.add_argument("--data", default="", help="JSONL of {\"text\": ...}")
+    p.add_argument("--dataset-path", dest="dataset_path", default="")
+    p.add_argument("--model", default="mlx-community/gemma-3-1b-it-4bit")
+    p.add_argument("--save-dir", dest="save_dir", default="checkpoints")
+    p.add_argument("--adapter", default="")
+    p.add_argument("--no-adapter", dest="no_adapter", action="store_true")
+    p.add_argument("--iters", type=int, default=1)
+    p.add_argument("--batch-size", dest="batch_size", type=int, default=1)
+    p.add_argument("--learning-rate", dest="learning_rate", type=float, default=1e-4)
+    p.add_argument("--num-layers", dest="num_layers", type=int, default=4)
+    p.add_argument("--lora-rank", dest="lora_rank", type=int, default=8)
+    p.add_argument("--lora-dropout", dest="lora_dropout", type=float, default=0.0)
+    p.add_argument("--lora-scale", dest="lora_scale", type=float, default=20.0)
+    p.add_argument("--steps-per-eval", dest="steps_per_eval", type=int, default=1)
+    p.add_argument("--steps-per-report", dest="steps_per_report", type=int, default=1)
+    p.add_argument("--save-every", dest="save_every", type=int, default=1)
+    p.add_argument("--val-split", dest="val_split", type=float, default=0.25)
+    p.add_argument("--val-batches", dest="val_batches", type=int, default=1)
+    p.add_argument("--max-seq-length", dest="max_seq_length", type=int, default=1024)
+    p.add_argument("--grad-checkpoint", dest="grad_checkpoint", action="store_true")
+    p.add_argument("--seed", type=int, default=0)
+    p.add_argument("--use-case", dest="use_case", default="")
+    p.add_argument("--workspace", default="")
+    p.add_argument("--finetune-dir", dest="finetune_dir", default="")
+    args = p.parse_args(argv)
+    if not args.data and args.dataset_path:
+        args.data = args.dataset_path
+    return args
 
 
 def platform_parse_args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -54,7 +87,7 @@ def main(argv: list[str] | None = None) -> None:
     pre.add_argument("--workspace", default="")
     pre.add_argument("--finetune-dir", dest="finetune_dir", default="")
     known, rest = pre.parse_known_args(raw)
-    if known.command != "rpt":
+    if known.command not in ("cpt", "rpt"):
         raise SystemExit(f"unknown AstraPreTrain command: {known.command}")
 
     workspace = known.workspace or known.finetune_dir or ""
@@ -68,21 +101,29 @@ def main(argv: list[str] | None = None) -> None:
         parse = getattr(plugin, "parse_args", None)
         if not callable(parse):
             raise SystemExit(f"use-case {use_case!r} has no parse_args")
-        args = parse("rpt", rest)
+        args = parse(known.command, rest)
         args.use_case = use_case
         args.workspace = workspace
         if not getattr(args, "finetune_dir", None):
             args.finetune_dir = workspace
     else:
-        args = platform_parse_args(rest)
+        if known.command == "cpt":
+            args = cpt_parse_args(rest)
+        else:
+            args = platform_parse_args(rest)
         args.use_case = ""
         args.workspace = workspace
         if workspace and not args.finetune_dir:
             args.finetune_dir = workspace
 
-    from astrapretrain.train_rpt import run_rpt_train
+    if known.command == "cpt":
+        from astrapretrain.train_cpt import run_cpt_train
 
-    run_rpt_train(args)
+        run_cpt_train(args)
+    else:
+        from astrapretrain.train_rpt import run_rpt_train
+
+        run_rpt_train(args)
 
 
 if __name__ == "__main__":

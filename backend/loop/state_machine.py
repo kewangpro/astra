@@ -1210,7 +1210,7 @@ class LoopStateMachine:
                                         await self._append_telemetry_metric(
                                             mission_id, _dn, _dv, current_iteration)
                         elif _mission_task_type_for_eval in _FINETUNE_REMOTE_TASK_TYPES:
-                            if _mission_task_type_for_eval == "sft":
+                            if _mission_task_type_for_eval in ("sft", "cpt"):
                                 goal_val = current_metrics.get("eval_loss")
                             elif _mission_task_type_for_eval == "rpt":
                                 # Held-out prefix accuracy from train_rpt.py.
@@ -1230,7 +1230,7 @@ class LoopStateMachine:
                                     goal_val = None if pct is None else pct / 100.0
                             elif _mission_task_type_for_eval == "post-training":
                                 active_t = plan.get("active_task_type", "sft")
-                                if active_t == "sft":
+                                if active_t in ("sft", "cpt"):
                                     goal_val = current_metrics.get("eval_loss")
                                 else:
                                     goal_val = await asyncio.to_thread(
@@ -1490,7 +1490,7 @@ class LoopStateMachine:
                         _last_checkpoint_path, mission_id,
                     )
                 elif (
-                    active_t == "sft"
+                    active_t in ("sft", "cpt")
                     and current_metrics.get("eval_loss") is not None
                     and (_prev_best is None or current_metrics["eval_loss"] <= _prev_best)
                 ):
@@ -4503,7 +4503,7 @@ class LoopStateMachine:
                 if prev_best is None or rate > prev_best:
                     self._live_reward_rate_best[mission_id] = rate
                 pass_rate_step += 1
-        elif active_t == "sft":
+        elif active_t in ("sft", "cpt"):
             for match in _MLX_TRAIN_LOSS_RE.finditer(new_output):
                 step_num = int(match.group(1))
                 loss_val = float(match.group(2))
@@ -4610,7 +4610,7 @@ class LoopStateMachine:
     # (_ENV_RECIPE in code_generator.py) and ignores the crystallized YAML
     # entirely. Crystallizing these only produces orphaned library entries —
     # see the dpo_dpo_v1/v2 incidents (commit 9ac6cb2).
-    _NO_CRYSTALLIZE_TASK_TYPES = frozenset({"dpo", "grpo", "agrpo", "distill", "rft", "opd", "rlcd", "prompt", "sft", "post-training", "star", "rpt", "embed", "rerank", "hstu"})
+    _NO_CRYSTALLIZE_TASK_TYPES = frozenset({"dpo", "grpo", "agrpo", "distill", "rft", "opd", "rlcd", "prompt", "sft", "post-training", "star", "rpt", "cpt", "embed", "rerank", "hstu"})
 
     async def _crystallize(self, mission_id: str, plan: dict, score: Optional[float]) -> None:
         """Distil a completed mission into a reusable recipe (non-blocking on failure)."""

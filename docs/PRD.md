@@ -1,7 +1,7 @@
 # ASTRA: Product Requirements Document (PRD)
 
 **Project Name:** ASTRA (**A**utonomous **S**trategic **Tr**aining **A**gent)  
-**Status:** Complete flywheel (Epoch 11: AstraData + AstraEval) plus AstraPreTrain RPT (Epoch 13); see DESIGN § 2.4–2.6
+**Status:** Complete flywheel (Epoch 11: AstraData + AstraEval) plus AstraPreTrain CPT and RPT (Epoch 13); see DESIGN § 2.4–2.6
 **Target:** Autonomous Machine Learning Orchestration
 
 ---
@@ -125,7 +125,7 @@ Manual ML training is repetitive and error-prone. Engineers often spend hours:
 
 ### 4.19. Remote MLX Fine-Tune on Apple Silicon Cluster
 - Apple Silicon Mac Mini compute offload for MLX workers (`sft` / `dpo` / `grpo` / `rpt` / …). Mini layout: product workspace (e.g. `~/finetune`, plugin on `PYTHONPATH`) + editable Astra packages at `~/astra-pkg` (`pip install -e`, train via `-m astrarl.cli` / `astratune.cli` / `astrapretrain.cli`) + `~/finetune-env` — not a full Orchestrator HUD/DB checkout.
-- **Platform split (Epoch 9–13)**: gym-coupled RL → **AstraGym × AstraRL**; offline LM (SFT/DPO/distill/RFT/STAR/RLCD) → **AstraTune**; continued pre-training → **AstraPreTrain** (shipped worker RPT / `mlx_rpt`; CPT reserved, no worker yet); fuel/truth → **AstraData** + **AstraEval** (complete flywheel). Products plug in via `astra_plugin` (mission-create `use_case` / goal marker / Lead Agent; `ASTRA_USE_CASE` env is bare-CLI fallback only). Product recipe YAML is discovered via `ASTRA_PRODUCT_RECIPES`, not baked into Astra `recipes/`. Shared `lora_io` lives in AstraTune and is used by AstraRL and AstraPreTrain.
+- **Platform split (Epoch 9–13)**: gym-coupled RL → **AstraGym × AstraRL**; offline LM (SFT/DPO/distill/RFT/STAR/RLCD) → **AstraTune**; continued pre-training → **AstraPreTrain** (`mlx_cpt` offline CE, `mlx_rpt` online prefix GRPO); fuel/truth → **AstraData** + **AstraEval** (complete flywheel). Products plug in via `astra_plugin` (mission-create `use_case` / goal marker / Lead Agent; `ASTRA_USE_CASE` env is bare-CLI fallback only). Product recipe YAML is discovered via `ASTRA_PRODUCT_RECIPES`, not baked into Astra `recipes/`. Shared `lora_io` lives in AstraTune and is used by AstraRL and AstraPreTrain.
 - **Facade dispatch**: canned `astratune.make` / `astrarl.make` / `astrapretrain.make(..., use_execv=True)` wrappers bake `finetune_dir` / `python_bin` / `astra_pkg_root` / `use_case` and replace the process image with `python -m astrarl.cli` / `astratune.cli` / `astrapretrain.cli`. RPT with an empty use-case uses the platform parser.
 - **Zero-Orphan Process Execution**: `os.execv` keeps SSHSandbox PID tracking on the real trainer.
 - **Dynamic Validation Batch-Clamping**: Automatically adjusts validation batch sizes so `effective_batch_size <= min(train_size, val_size)`, preventing MLX batch underflow exceptions on small datasets.
@@ -146,12 +146,12 @@ Manual ML training is repetitive and error-prone. Engineers often spend hours:
 - **Dedicated Completed Missions Archive (`/completed`)**: A dedicated historical repository modeled after the Recipe Library, featuring domain category filtering, full-text search, sortable metrics, and verifiable requirement manifests (`score >= target: PASSED`, `clean sandbox exit: PASSED`, `checkpoint saved: PASSED`).
 - **Operational Board Row Layout**: The Command Center separates historical completed runs from active workflows, presenting operational tasks in full-width horizontal status rows (`Running / Active`, `Stalled / Paused`, `Failed`) with responsive mission cards, keeping operator focus strictly on in-flight and attention-needed tasks.
 
-### 4.23. Reinforcement pre-training (RPT)
-- Task **Continued pre-training**, worker `rpt`, learner `mlx_rpt`, package **AstraPreTrain**.
+### 4.23. Continued pre-training (CPT and RPT)
+- Task **Continued pre-training**, package **AstraPreTrain**. Workers: `cpt` / `mlx_cpt` and `rpt` / `mlx_rpt`.
 - Fuel is raw `{"text"}` JSONL. For a prefix, the trainer samples a group of think-then-predict traces. Reward is 1 only when the predicted continuation is an exact token-boundary prefix of the ground-truth text; otherwise 0. The update is GRPO (`collect_group` + `grpo_loss_single`). Flat groups are skipped.
 - Goal metric is held-out **reward rate**, read from `Reward rate: p% (n/total)`. Routing `bare_eval` and SFT `eval_loss` are not this worker's gate.
 - Platform smoke: `recipes/rpt_smoke_v1.yaml` (two generations, 32-token completions, trivial `reward_rate` target) plus packaged `astrapretrain/data/rpt_smoke.jsonl`.
-- CPT (offline next-token cross-entropy on the same corpus shape) is reserved in AstraPreTrain and is not selectable in the goal bar.
+- CPT (`cpt` / `mlx_cpt`) is the offline sibling: full-sequence cross-entropy on the same `{"text"}` corpus shape. The goal metric is held-out `eval_loss`. Platform smoke: `recipes/cpt_smoke_v1.yaml`. Chat prompt/completion fitting stays on SFT.
 
 ## 5. User Experience & Autonomy Model
 
@@ -194,16 +194,16 @@ Shipped. Fuel → train → truth → FailSlice → fuel is closed in-platform; 
 
 **Proof.** Hermetic registry / suite / FailSlice + flywheel E2E tests; live HSTU suite-gated mission (e.g. `a75a2ee0`, HR@10).
 
-## 7. Epoch 13 — AstraPreTrain (RPT)
+## 7. Epoch 13 — AstraPreTrain (CPT and RPT)
 
-Shipped worker: continued pre-training **RPT** (`task_type: rpt`, `learner_id: mlx_rpt`). See §4.23 and [DESIGN.md §2.6](DESIGN.md).
+Shipped workers: **CPT** (`task_type: cpt`, `learner_id: mlx_cpt`) and **RPT** (`task_type: rpt`, `learner_id: mlx_rpt`). See §4.23 and [DESIGN.md §2.6](DESIGN.md).
 
 | Piece | Contract |
 |---|---|
-| `astrapretrain/` | `python -m astrapretrain.cli rpt`; `make("mlx_rpt", use_execv=True)` |
-| Reward | Exact token-boundary prefix of the ground-truth continuation |
-| Update | AstraRL `collect_group` + `grpo_loss_single`; flat groups skipped |
-| Goal | Held-out `reward_rate` from `Reward rate: p% (n/total)` |
-| Smoke | `recipes/rpt_smoke_v1.yaml` |
+| `astrapretrain/` | `python -m astrapretrain.cli` with command `cpt` or `rpt`; `make("mlx_cpt")` or `make("mlx_rpt")` with `use_execv=True` |
+| CPT update | `mlx_lm.lora` on `{"text"}` with `mask_prompt` false |
+| CPT goal | Held-out `eval_loss` from `Iter N: Val loss`. Smoke: `recipes/cpt_smoke_v1.yaml` |
+| RPT update | AstraRL `collect_group` + `grpo_loss_single`; reward 1 only for an exact token-boundary prefix; flat groups skipped |
+| RPT goal | Held-out `reward_rate` from `Reward rate: p% (n/total)`. Smoke: `recipes/rpt_smoke_v1.yaml` |
 
-CPT (offline next-token CE on `{"text"}`) stays in this package as a reserved objective. It is not a goal-bar worker. Routing GRPO stays `mlx_grpo_routing`.
+Chat prompt/completion fitting stays on SFT. Routing GRPO stays `mlx_grpo_routing`.
