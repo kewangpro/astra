@@ -126,6 +126,58 @@ def test_recipes_and_env_recipe_map():
     assert "rubiks_cube_env" in _RUBIKS_SETUP
 
 
+def test_named_recipe_overrides_env_default():
+    from backend.agent.code_generator import (
+        _load_recipe_for_env,
+        _recipe_hyperparameters_for,
+        _resolve_env_kwargs,
+    )
+
+    deep = _load_recipe_for_env("RubiksCube-v0", "PPO", "rubiks_ppo_deep_v1")
+    depths = [p["scramble_moves"] for p in deep["curriculum"]["phases"]]
+    assert depths == [3, 5, 7, 10]
+    assert _recipe_hyperparameters_for("RubiksCube-v0", "PPO", "rubiks_ppo_deep_v1")[
+        "total_timesteps"
+    ] == 1200000
+    kw = _resolve_env_kwargs("RubiksCube-v0", {"distance_weight": 0.2}, "rubiks_ppo_deep_v1")
+    assert kw["scramble_moves"] == 10
+    assert kw["max_steps"] == 100
+    assert kw["distance_weight"] == 0.2
+
+
+def test_named_recipe_ignored_on_algorithm_or_env_mismatch():
+    from backend.agent.code_generator import _load_recipe_for_env
+
+    assert _load_recipe_for_env("RubiksCube-v0", "DQN", "rubiks_ppo_deep_v1")["name"] == "rubiks_dqn_v1"
+    assert _load_recipe_for_env("Snake-v0", "PPO", "rubiks_ppo_deep_v1")["name"] != "rubiks_ppo_deep_v1"
+    assert _load_recipe_for_env("RubiksCube-v0", "PPO")["name"] == "rubiks_ppo_v1"
+
+
+def test_state_machine_seeds_named_recipe_hyperparameters():
+    from backend.loop.state_machine import LoopStateMachine
+
+    plan = {
+        "task_type": "rl",
+        "env_id": "RubiksCube-v0",
+        "algorithm": "PPO",
+        "recipe": "rubiks_ppo_deep_v1",
+        "hyperparameters": {"total_timesteps": 500000},
+    }
+    seeded = LoopStateMachine._seed_plan_algorithm(plan, "Train a RubiksCube-v0 PPO agent")
+    assert seeded["hyperparameters"]["total_timesteps"] == 1200000
+    assert seeded["hyperparameters"]["ent_coef"] == 0.02
+
+
+def test_pivot_cannot_change_scramble_depth():
+    from backend.loop.state_machine import LoopStateMachine
+
+    kw = LoopStateMachine._clamp_env_kwargs(
+        {"scramble_moves": 1, "max_steps": 80}, "RubiksCube-v0",
+    )
+    assert "scramble_moves" not in kw
+    assert kw["max_steps"] == 80
+
+
 def test_astragym_make_rubiks():
     import astragym
 

@@ -1,0 +1,62 @@
+name: rubiks_ppo_deep_v1
+version: "1.0.0"
+created_at: "2026-12-05"
+task_type: rl
+gym_id: gymnasium:RubiksCube-v0
+learner_id: sb3_ppo
+domain: RubiksCube
+env_id: RubiksCube-v0
+algorithm: PPO
+description: >
+  Deep-scramble PPO for RubiksCube-v0. Same Discrete(12) face turns and 54-D
+  sticker observation as rubiks_ppo_v1, but the curriculum climbs to 7- and
+  10-move scrambles with a longer episode budget and more timesteps. Goal-metric
+  eval uses the base env_kwargs, so scramble_moves is pinned to 10 there and
+  solve_rate measures 10-move scrambles.
+
+target_metric:
+  solve_rate: 0.5
+
+metric_ceiling:
+  solve_rate: 1.0
+
+hyperparameters:
+  learning_rate: 0.0003
+  lr_schedule: linear
+  gamma: 0.99
+  gae_lambda: 0.95
+  n_steps: 2048
+  batch_size: 64
+  n_epochs: 10
+  clip_range: 0.2
+  ent_coef: 0.02
+  vf_coef: 0.5
+  max_grad_norm: 0.5
+  policy_kwargs:
+    net_arch: [256, 256]
+  total_timesteps: 1200000
+  telemetry_interval: 2048
+  eval_episodes: 20
+
+reward_shaping:
+  solve_bonus: 10.0
+  step_penalty: -0.1
+  distance_weight: 0.1
+
+env_kwargs:
+  scramble_moves: 10
+  max_steps: 100
+  solve_bonus: 10.0
+  step_penalty: -0.1
+  distance_weight: 0.1
+
+curriculum:
+  phases:
+    - scramble_moves: 3
+      timesteps: 150000
+    - scramble_moves: 5
+      timesteps: 250000
+    - scramble_moves: 7
+      timesteps: 350000
+    - scramble_moves: 10
+      timesteps: 450000

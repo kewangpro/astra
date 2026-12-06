@@ -38,7 +38,7 @@ Manual ML training is repetitive and error-prone. Engineers often spend hours:
 - Supported game environments expose configurable reward shaping parameters:
   - **Snake-v0**: `food_reward`, `death_penalty`, `survival_bonus`, `distance_weight`.
   - **Game2048-v0**: `merge_multiplier`, `empty_tile_bonus`, `corner_bonus`.
-  - **RubiksCube-v0**: `scramble_moves`, `max_steps`, `solve_bonus`, `step_penalty`, `distance_weight`.
+  - **RubiksCube-v0**: `max_steps`, `solve_bonus`, `step_penalty`, `distance_weight`. `scramble_moves` (scramble depth) is owned by the recipe and its curriculum and is not a pivot knob, because goal eval reads the base `env_kwargs` depth.
   - **MinAtar Suite** (`MinAtar-Breakout-v0`, `MinAtar-SpaceInvaders-v0`, `MinAtar-Asteroids-v0`, `MinAtar-Asterix-v0`, `MinAtar-Freeway-v0`, `MinAtar-Seaquest-v0`): `brick_reward`, `alien_kill_reward`, `asteroid_hit_reward`, `gold_reward`, `cross_reward`, `enemy_kill_reward`, `diver_rescue_reward`, `death_penalty`.
   - **GridPacMan-v0**: `pellet_reward`, `power_reward`, `ghost_eat_reward`, `clear_bonus`, `death_penalty`.
   At escalation level 3 the pivot agent proposes `env_kwargs` overrides from the **current** env's allowlist (`env_reward_guidance(env_id)` — Seaquest uses diver/oxygen keys, not Snake `food_reward`). These flow through pivot → plan → code generator → `astragym.make()` automatically.

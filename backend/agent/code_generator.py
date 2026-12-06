@@ -2336,10 +2336,12 @@ The script must:
 6. Exit cleanly (exit(0) on success, exit(1) on error with traceback)."""
 
 
-def _resolve_env_kwargs(env_id: str, plan_env_kwargs: Optional[dict]) -> dict:
+def _resolve_env_kwargs(
+    env_id: str, plan_env_kwargs: Optional[dict], recipe: Optional[str] = None,
+) -> dict:
     """Merge plan env_kwargs with recipe env_kwargs defaults."""
     kw = dict(plan_env_kwargs or {})
-    recipe_kw = _load_recipe_for_env(env_id).get("env_kwargs", {}) or {}
+    recipe_kw = _load_recipe_for_env(env_id, recipe=recipe).get("env_kwargs", {}) or {}
     for k, v in recipe_kw.items():
         kw.setdefault(k, v)
     return kw
@@ -2650,10 +2652,43 @@ def default_recipe_for_task(
     return f"{uc}_{suffix}"
 
 
-def _load_recipe_for_env(env_id: str, algorithm: str = "") -> dict:
+def _load_named_rl_recipe(recipe: str, env_id: str, algorithm: str = "") -> dict:
+    """Parsed mission-named recipe when it targets env_id (and algorithm), else {}.
+
+    A named recipe whose env or algorithm differs from the plan (e.g. after an
+    algorithm switch) is ignored so the env/algorithm default applies.
+    """
+    from backend.services.recipe_paths import find_recipe_file
+
+    name = (recipe or "").removesuffix(".yaml").removesuffix(".yml")
+    if not name or not env_id:
+        return {}
+    path = find_recipe_file(name)
+    if not path:
+        return {}
+    try:
+        import yaml as _yaml
+        with open(path) as f:
+            data = _yaml.safe_load(f) or {}
+    except Exception:
+        return {}
+    if not isinstance(data, dict) or data.get("env_id") != env_id:
+        return {}
+    recipe_algo = canonicalize_algorithm(data.get("algorithm") or "")
+    plan_algo = canonicalize_algorithm(algorithm) if algorithm else ""
+    if recipe_algo and plan_algo and recipe_algo != plan_algo:
+        return {}
+    return data
+
+
+def _load_recipe_for_env(env_id: str, algorithm: str = "", recipe: Optional[str] = None) -> dict:
     """Return the parsed recipe dict for env_id (+ optional algorithm), or {}."""
     from backend.services.recipe_paths import find_recipe_file
 
+    if recipe:
+        named = _load_named_rl_recipe(recipe, env_id, algorithm)
+        if named:
+            return named
     # Algorithm-specific override takes priority (e.g. Snake-v0/DQN)
     filename = (
         _ENV_RECIPE.get(f"{env_id}/{algorithm}")
@@ -2677,14 +2712,16 @@ def _load_recipe_for_env(env_id: str, algorithm: str = "") -> dict:
         return {}
 
 
-def _recipe_hyperparameters_for(env_id: str, algorithm: str = "") -> Optional[dict]:
+def _recipe_hyperparameters_for(
+    env_id: str, algorithm: str = "", recipe: Optional[str] = None,
+) -> Optional[dict]:
     """Recipe HPs when they belong to this algorithm; None if there is no match.
 
     Env-keyed recipes (Seaquest) always load the DQN yaml even for a named PPO
     goal. Applying those HPs would put buffer_size on a PPO plan. A recipe
     without an `algorithm` field still applies (Snake PPO yaml).
     """
-    recipe = _load_recipe_for_env(env_id, algorithm) or {}
+    recipe = _load_recipe_for_env(env_id, algorithm, recipe) or {}
     recipe_hp = recipe.get("hyperparameters") or {}
     if not isinstance(recipe_hp, dict) or not recipe_hp:
         return None
@@ -3348,14 +3385,15 @@ class CodeGenerator:
                     logger.info("CodeGenerator: injected MultiTurnAgentGym-v0 registration preamble")
                 # Inject curriculum loop if recipe defines phases
                 _algo = canonicalize_algorithm(plan.get("algorithm", "PPO")) or "PPO"
-                _recipe = _load_recipe_for_env(env_id, _algo)
+                _named_recipe = plan.get("recipe")
+                _recipe = _load_recipe_for_env(env_id, _algo, _named_recipe)
                 _curriculum_phases = (_recipe.get("curriculum") or {}).get("phases")
                 if _curriculum_phases:
-                    _env_kw = _resolve_env_kwargs(env_id, plan.get("env_kwargs"))
+                    _env_kw = _resolve_env_kwargs(env_id, plan.get("env_kwargs"), _named_recipe)
                     _metric_name = next(iter(plan.get("target_metric") or {}), "food_eaten")
                     code = self._inject_curriculum(code, _curriculum_phases, env_id, _env_kw, _metric_name)
                     logger.info("CodeGenerator: injected curriculum (%d phases) for %s/%s", len(_curriculum_phases), env_id, _algo)
-                _env_kw = _resolve_env_kwargs(env_id, plan.get("env_kwargs"))
+                _env_kw = _resolve_env_kwargs(env_id, plan.get("env_kwargs"), _named_recipe)
                 _env_kw_str = ""
                 if _env_kw:
                     _env_kw_str = ", " + ", ".join(f"{k}={v!r}" for k, v in _env_kw.items())
@@ -3392,7 +3430,7 @@ class CodeGenerator:
             train_cfg = {
                 "algorithm": canonicalize_algorithm(plan.get("algorithm", "PPO")) or "PPO",
                 "env_id": _env_id,
-                "env_kwargs": _resolve_env_kwargs(_env_id, plan.get("env_kwargs")),
+                "env_kwargs": _resolve_env_kwargs(_env_id, plan.get("env_kwargs"), plan.get("recipe")),
                 "trainer_type": plan.get("trainer_type", ""),
             }
             with open(config_path, "w") as f:
@@ -4179,7 +4217,7 @@ class CodeGenerator:
             hp = dict(hp)  # copy so we don't mutate the plan's hyperparameters dict
             policy_kwargs = hp.pop("policy_kwargs", None)
             # Build env_kwargs_str: ", key=value, ..." for astragym.make() call
-            env_kwargs = _resolve_env_kwargs(env_id, plan.get("env_kwargs"))
+            env_kwargs = _resolve_env_kwargs(env_id, plan.get("env_kwargs"), plan.get("recipe"))
             if env_kwargs:
                 env_kwargs_str = ", " + ", ".join(f"{k}={v!r}" for k, v in env_kwargs.items())
             else:

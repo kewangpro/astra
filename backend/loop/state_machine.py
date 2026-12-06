@@ -741,9 +741,9 @@ class LoopStateMachine:
                     plan = await self._agent.plan(
                         mission.goal, mission.task_type, mission.target_metric
                     )
-                    plan = self._seed_plan_algorithm(plan, mission.goal)
                     if mission.current_plan and "recipe" in mission.current_plan:
                         plan["recipe"] = mission.current_plan["recipe"]
+                    plan = self._seed_plan_algorithm(plan, mission.goal)
                     if mission.current_plan and "stages" in mission.current_plan:
                         plan["stages"] = mission.current_plan["stages"]
                         plan["stage_index"] = mission.current_plan.get("stage_index", 0)
@@ -805,6 +805,8 @@ class LoopStateMachine:
                             value=f"score={critique.overall_score:.1f} revision {rev}/{CRITIC_MAX_REVISIONS}",
                         )
                         plan = await self._agent.revise_plan(plan, critique.feedback)
+                        if mission.current_plan and "recipe" in mission.current_plan and "recipe" not in plan:
+                            plan["recipe"] = mission.current_plan["recipe"]
                         plan = self._seed_plan_algorithm(plan, mission.goal)
                         # Critic revise can drift task_type (e.g. rerank→ml); re-lock
                         # any non-rl mission (remote finetune + local embed/rerank).
@@ -2519,7 +2521,7 @@ class LoopStateMachine:
             return cls._apply_recipe_hyperparameters(plan)
         env_id = plan.get("env_id") or ""
         recipe_algo = canonicalize_algorithm(
-            (_load_recipe_for_env(env_id) or {}).get("algorithm") or ""
+            (_load_recipe_for_env(env_id, recipe=plan.get("recipe")) or {}).get("algorithm") or ""
         )
         if recipe_algo:
             plan["algorithm"] = recipe_algo
@@ -2544,7 +2546,9 @@ class LoopStateMachine:
             or plan.get("algorithm")
             or ""
         )
-        recipe_hp = _recipe_hyperparameters_for(plan.get("env_id") or "", algorithm)
+        recipe_hp = _recipe_hyperparameters_for(
+            plan.get("env_id") or "", algorithm, plan.get("recipe"),
+        )
         if recipe_hp is not None:
             plan["hyperparameters"] = recipe_hp
             return plan
@@ -2705,13 +2709,13 @@ class LoopStateMachine:
         return f"lookahead_{algorithm.lower()}"
 
     @staticmethod
-    def _recipe_env_kwargs(env_id: str, algorithm: str = "") -> dict:
+    def _recipe_env_kwargs(env_id: str, algorithm: str = "", recipe: Optional[str] = None) -> dict:
         """Recipe env_kwargs for env+algorithm, or {} if the recipe has none.
 
         Used to wipe leftover reward shaping when switching trainers so a
         Seaquest DQN run does not inherit Snake death_penalty from Level 3.
         """
-        recipe = _load_recipe_for_env(env_id, algorithm) or {}
+        recipe = _load_recipe_for_env(env_id, algorithm, recipe) or {}
         return dict(recipe.get("env_kwargs") or {})
 
     def _reset_search_after_algorithm_switch(
@@ -2721,10 +2725,10 @@ class LoopStateMachine:
         env_id = plan.get("env_id") or ""
         plan["algorithm"] = canonicalize_algorithm(new_algorithm) or new_algorithm
         plan["env_kwargs"] = self._clamp_env_kwargs(
-            self._recipe_env_kwargs(env_id, new_algorithm), env_id,
+            self._recipe_env_kwargs(env_id, new_algorithm, plan.get("recipe")), env_id,
         )
         self._apply_recipe_hyperparameters(plan)
-        recipe_hp = _recipe_hyperparameters_for(env_id, new_algorithm)
+        recipe_hp = _recipe_hyperparameters_for(env_id, new_algorithm, plan.get("recipe"))
         if recipe_hp is None:
             # Seaquest (and other env-keyed DQN yamls) do not match PPO/A2C, so
             # apply_recipe only strips keys and leaves a DQN-shaped plan. Seed
@@ -2768,9 +2772,9 @@ class LoopStateMachine:
             "Snake-v0": {"food_reward", "death_penalty", "distance_weight", "survival_bonus"},
             "Tetris-v0": {"max_steps", "line_clear_multiplier", "piece_placement", "death_penalty"},
             "Game2048-v0": {"max_steps", "merge_multiplier", "empty_tile_bonus", "corner_bonus"},
-            "RubiksCube-v0": {
-                "scramble_moves", "max_steps", "solve_bonus", "step_penalty", "distance_weight",
-            },
+            # scramble_moves is the eval difficulty (goal eval reads env_kwargs),
+            # so pivots may not lower it; the recipe and curriculum own depth.
+            "RubiksCube-v0": {"max_steps", "solve_bonus", "step_penalty", "distance_weight"},
             "MinAtar-Breakout-v0": {"max_steps", "brick_reward", "paddle_hit_reward", "death_penalty"},
             "MinAtar-v0": {"max_steps", "brick_reward", "paddle_hit_reward", "death_penalty"},
             "MinAtar-SpaceInvaders-v0": {"max_steps", "alien_kill_reward", "wave_clear_bonus", "death_penalty"},
