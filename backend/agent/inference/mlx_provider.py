@@ -187,6 +187,33 @@ mx = _MxProxy()
 mlx_lm = _MlxLmProxy()
 
 
+def build_chat(messages: list[Message], cfg: GenerationConfig) -> list[dict]:
+    """Chat-template input for ``messages`` (pure; no MLX import).
+
+    Injects the JSON-schema instruction into the last user turn so it appears
+    inside the user message, not after the assistant start token. Shared by the
+    in-process ``MLXProvider`` and the out-of-process worker.
+    """
+    chat = [{"role": m.role, "content": m.content} for m in messages]
+    if cfg.json_schema:
+        schema_hint = (
+            f"\n\nRespond ONLY with valid JSON matching this schema:\n"
+            f"{json.dumps(cfg.json_schema, indent=2)}"
+        )
+        if chat and chat[-1]["role"] == "user":
+            chat[-1] = {**chat[-1], "content": chat[-1]["content"] + schema_hint}
+        else:
+            chat.append({"role": "user", "content": schema_hint})
+    return chat
+
+
+def extract_json(text: str) -> str:
+    """First JSON object in a model response (handles markdown fences)."""
+    clean = re.sub(r"```(?:json)?\s*(.*?)\s*```", r"\1", text, flags=re.DOTALL).strip()
+    match = re.search(r"\{.*\}", clean, re.DOTALL)
+    return match.group(0) if match else clean
+
+
 class MLXProvider(InferenceProvider):
     def __init__(self, model_id: str = "mlx-community/Meta-Llama-3.1-8B-Instruct-4bit") -> None:
         self._model_id = model_id
@@ -252,19 +279,7 @@ class MLXProvider(InferenceProvider):
         cfg = config or GenerationConfig()
 
         # Build prompt using the tokenizer's chat template
-        chat = [{"role": m.role, "content": m.content} for m in messages]
-
-        # Inject schema instruction into the last user message so it appears
-        # inside the user turn, not after the assistant start token.
-        if cfg.json_schema:
-            schema_hint = (
-                f"\n\nRespond ONLY with valid JSON matching this schema:\n"
-                f"{json.dumps(cfg.json_schema, indent=2)}"
-            )
-            if chat and chat[-1]["role"] == "user":
-                chat[-1] = {**chat[-1], "content": chat[-1]["content"] + schema_hint}
-            else:
-                chat.append({"role": "user", "content": schema_hint})
+        chat = build_chat(messages, cfg)
 
         prompt = self._tokenizer.apply_chat_template(
             chat, tokenize=False, add_generation_prompt=True
@@ -297,8 +312,4 @@ class MLXProvider(InferenceProvider):
     @staticmethod
     def _extract_json(text: str) -> str:
         """Extract the first JSON object from a response (handles markdown fences)."""
-        # Strip markdown code fences
-        clean = re.sub(r"```(?:json)?\s*(.*?)\s*```", r"\1", text, flags=re.DOTALL).strip()
-        # Find first { ... } block
-        match = re.search(r"\{.*\}", clean, re.DOTALL)
-        return match.group(0) if match else clean
+        return extract_json(text)

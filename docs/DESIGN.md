@@ -57,6 +57,8 @@ flowchart LR
 
 The planner. Cloud APIs are supported; production is **local MLX** on Apple Silicon (plan model + coder model). Inference shares unified memory with training, so the orchestrator must be able to evict models before a sandbox launch.
 
+Local MLX models run **out of process** by default (`ASTRA_MLX_ISOLATED`, `MLXWorkerProvider` + `mlx_worker.py`): a Metal out-of-memory abort is an uncatchable C++ `terminate`, so in-process it killed the backend and every mission loop. The worker owns all Metal state; the backend never imports `mlx`. A worker that dies is respawned and the request retried (2 restarts, 5 s / 15 s backoff), then a normal error surfaces. `make run` also supervises the backend (`scripts/run_backend.sh`) so a crash is restarted and boot-time state recovery resumes interrupted missions.
+
 Inference practice: keep context/KV disciplined, prefer structured (schema-constrained) generation, and avoid loading Metal at import time on hosts without a GPU. Core matmul and quantization stay with MLX/MPS.
 
 **Deployed split (both machines 24 GB unified memory):**

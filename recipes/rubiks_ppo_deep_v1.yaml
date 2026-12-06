@@ -9,10 +9,11 @@ env_id: RubiksCube-v0
 algorithm: PPO
 description: >
   Deep-scramble PPO for RubiksCube-v0. Same Discrete(12) face turns and 54-D
-  sticker observation as rubiks_ppo_v1, but the curriculum climbs to 7- and
-  10-move scrambles with a longer episode budget and more timesteps. Goal-metric
-  eval uses the base env_kwargs, so scramble_moves is pinned to 10 there and
-  solve_rate measures 10-move scrambles.
+  sticker observation as rubiks_ppo_v1, but the curriculum climbs to 7-move
+  scrambles with a longer episode budget and more timesteps. Goal-metric eval
+  uses the base env_kwargs, so scramble_moves is pinned to 7 there and
+  solve_rate measures 7-move scrambles. A 10-move variant stalled at solve_rate
+  0.05 (mission e7be76db), so depth was reduced.
 
 target_metric:
   solve_rate: 0.5
@@ -34,7 +35,7 @@ hyperparameters:
   max_grad_norm: 0.5
   policy_kwargs:
     net_arch: [256, 256]
-  total_timesteps: 1200000
+  total_timesteps: 1000000
   telemetry_interval: 2048
   eval_episodes: 20
 
@@ -44,7 +45,7 @@ reward_shaping:
   distance_weight: 0.1
 
 env_kwargs:
-  scramble_moves: 10
+  scramble_moves: 7
   max_steps: 100
   solve_bonus: 10.0
   step_penalty: -0.1
@@ -53,10 +54,8 @@ env_kwargs:
 curriculum:
   phases:
     - scramble_moves: 3
-      timesteps: 150000
+      timesteps: 200000
     - scramble_moves: 5
-      timesteps: 250000
+      timesteps: 300000
     - scramble_moves: 7
-      timesteps: 350000
-    - scramble_moves: 10
-      timesteps: 450000
+      timesteps: 500000

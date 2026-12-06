@@ -37,6 +37,11 @@ class Settings(BaseSettings):
     code_provider: Literal["mlx", "ollama", "mock"] = "mlx"
     code_model: str = "mlx-community/Qwen2.5-Coder-7B-Instruct-4bit"
 
+    # Run local MLX models in a child process (ASTRA_MLX_ISOLATED). A Metal
+    # out-of-memory abort then kills only the worker, not the backend and its
+    # mission loops. Set false to load models in-process (legacy behaviour).
+    mlx_isolated: bool = True
+
     # ── Sandbox execution ─────────────────────────────────────────────────────
     # Remote host for training (empty = local subprocess)
     sandbox_host: str = ""

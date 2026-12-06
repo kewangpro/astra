@@ -17,6 +17,7 @@ from backend.models.mission import Mission
 from backend.agent.inference.base import InferenceProvider
 from backend.agent.inference.mock_provider import MockProvider
 from backend.agent.inference.mlx_provider import MLXProvider
+from backend.agent.inference.mlx_worker_provider import MLXWorkerProvider
 from backend.agent.inference.ollama_provider import OllamaProvider
 from backend.agent.lead_agent import LeadAgent
 from backend.agent.code_generator import CodeGenerator
@@ -36,6 +37,8 @@ def _make_provider(provider_type: str, model: str) -> InferenceProvider:
     if provider_type == "ollama":
         return OllamaProvider(model_id=model, base_url=settings.ollama_base_url)
     if provider_type == "mlx":
+        if settings.mlx_isolated:
+            return MLXWorkerProvider(model_id=model)
         return MLXProvider(model_id=model)
     return MockProvider()
 

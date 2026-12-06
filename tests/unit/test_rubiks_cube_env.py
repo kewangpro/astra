@@ -135,12 +135,12 @@ def test_named_recipe_overrides_env_default():
 
     deep = _load_recipe_for_env("RubiksCube-v0", "PPO", "rubiks_ppo_deep_v1")
     depths = [p["scramble_moves"] for p in deep["curriculum"]["phases"]]
-    assert depths == [3, 5, 7, 10]
+    assert depths == [3, 5, 7]
     assert _recipe_hyperparameters_for("RubiksCube-v0", "PPO", "rubiks_ppo_deep_v1")[
         "total_timesteps"
-    ] == 1200000
+    ] == 1000000
     kw = _resolve_env_kwargs("RubiksCube-v0", {"distance_weight": 0.2}, "rubiks_ppo_deep_v1")
-    assert kw["scramble_moves"] == 10
+    assert kw["scramble_moves"] == 7
     assert kw["max_steps"] == 100
     assert kw["distance_weight"] == 0.2
 
@@ -164,7 +164,7 @@ def test_state_machine_seeds_named_recipe_hyperparameters():
         "hyperparameters": {"total_timesteps": 500000},
     }
     seeded = LoopStateMachine._seed_plan_algorithm(plan, "Train a RubiksCube-v0 PPO agent")
-    assert seeded["hyperparameters"]["total_timesteps"] == 1200000
+    assert seeded["hyperparameters"]["total_timesteps"] == 1000000
     assert seeded["hyperparameters"]["ent_coef"] == 0.02
 
 

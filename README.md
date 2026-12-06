@@ -167,7 +167,7 @@ Full endpoint reference is in [DESIGN.md § 5.4](docs/DESIGN.md). Interactive do
 ## Make Commands
 
 ```bash
-make run    # start backend (port 8200) + frontend (port 3200)
+make run    # start backend (port 8200, auto-restarted if it crashes) + frontend (port 3200)
 make stop   # stop both
 make ports  # show port status for all services
 ```
@@ -178,7 +178,7 @@ ASTRA's architecture and capabilities are structured into thirteen thematic epoc
 
 | Epoch | Scope & Strategic Capabilities | Key Components | Status |
 |---|---|---|---|
-| **Epoch 1: Autonomous Execution Engine** (1–16) | Plan-critique-implement-train-eval loop, GAN critique, self-healing codegen, escalating pivots, vector memory. | `LoopStateMachine`, `LeadAgent`, `CriticAgent`, `CodeGenerator`, `PivotEngine` | ✅ Complete |
+| **Epoch 1: Autonomous Execution Engine** (1–16, 132) | Plan-critique-implement-train-eval loop, GAN critique, self-healing codegen, escalating pivots, vector memory. | `LoopStateMachine`, `LeadAgent`, `CriticAgent`, `CodeGenerator`, `PivotEngine`, `MLXWorkerProvider` | ✅ Complete |
 | **Epoch 2: RL & Lookahead** (17–24, 31–32) | Snake/Tetris Gym envs, lookahead DQN/PPO/A2C, flood-fill features, curriculum. | `SnakeEnv`, `TetrisEnv`, lookahead trainers | ✅ Complete |
 | **Epoch 3: Post-Training Foundation** (25–41) | SSH Mini sandboxes, DPO/GRPO, Nodes HUD, checkpoint chaining, convergence/ceiling guards. | `SSHSandbox`, DPO/GRPO trainers, Nodes panel | ✅ Complete |
 | **Epoch 4: Distill / RFT / Prompt & Mission Product** (42–50, 67–73, 75–77, 82) | Distill, RFT, prompt workers; Kanban/completed archive; eval & loop harden. | distill/rft/prompt recipes, Command Center | ✅ Complete |

@@ -155,8 +155,28 @@ class ModelManager:
 
     # ── GC ───────────────────────────────────────────────────────────────────
 
+    def _isolated_providers(self) -> list[InferenceProvider]:
+        """Providers whose model lives in a child process (``isolated is True``).
+
+        ``is True`` (not truthiness) so mocks and providers without the
+        attribute never count.
+        """
+        candidates = list(self._providers.values())
+        if self._drafter is not None:
+            candidates.append(self._drafter)
+        return [p for p in candidates if getattr(p, "isolated", False) is True]
+
     async def _gc(self) -> None:
         gc.collect()
+        isolated = self._isolated_providers()
+        if isolated:
+            # Metal state lives in the workers; the backend must not import mlx
+            # or clear a cache in-process — that call is what crashed it before.
+            # A worker that dies on the Metal OOM is respawned by its provider.
+            for provider in isolated:
+                await provider.clear_cache()
+            logger.info("ModelManager: asked %d isolated MLX worker(s) to clear Metal cache", len(isolated))
+            return
         if platform.system() == "Darwin":
             from backend.agent.inference.mlx_provider import is_metal_available
             if not is_metal_available():
