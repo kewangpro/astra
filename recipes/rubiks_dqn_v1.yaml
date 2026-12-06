@@ -1,0 +1,63 @@
+name: rubiks_dqn_v1
+version: "1.0.0"
+created_at: "2026-12-04"
+task_type: rl
+gym_id: gymnasium:RubiksCube-v0
+learner_id: sb3_dqn
+domain: RubiksCube
+env_id: RubiksCube-v0
+algorithm: DQN
+description: >
+  DQN recipe for RubiksCube-v0. Observes 54 sticker colors (scaled to [0,1]) and
+  outputs Discrete(12) face turns (U/D/L/R/F/B × CW/CCW). Episodes start from an
+  N-move scramble. Dense shaping uses sticker-mismatch progress plus a solve bonus.
+  Curriculum raises scramble depth once short scrambles are solved.
+
+target_metric:
+  solve_rate: 0.3
+
+metric_ceiling:
+  solve_rate: 1.0
+
+architecture:
+  type: MLP
+  net_arch: [256, 256]
+
+hyperparameters:
+  learning_rate: 0.0005
+  buffer_size: 100000
+  learning_starts: 1000
+  batch_size: 64
+  gamma: 0.99
+  train_freq: 4
+  gradient_steps: 1
+  target_update_interval: 1000
+  exploration_fraction: 0.3
+  exploration_initial_eps: 1.0
+  exploration_final_eps: 0.05
+  total_timesteps: 300000
+  telemetry_interval: 2048
+  eval_episodes: 20
+  policy_kwargs:
+    net_arch: [256, 256]
+
+reward_shaping:
+  solve_bonus: 10.0
+  step_penalty: -0.1
+  distance_weight: 0.1
+
+env_kwargs:
+  scramble_moves: 3
+  max_steps: 50
+  solve_bonus: 10.0
+  step_penalty: -0.1
+  distance_weight: 0.1
+
+curriculum:
+  phases:
+    - scramble_moves: 1
+      timesteps: 50000
+    - scramble_moves: 3
+      timesteps: 100000
+    - scramble_moves: 5
+      timesteps: 150000

@@ -316,3 +316,26 @@ def test_run_episode_2048_action_masking():
         assert frames[i]["grid"] != frames[i - 1]["grid"]
 
 
+def test_run_episode_rubiks_faces_and_actions():
+    from backend.routers.play import _run_episode
+    from envs.rubiks_cube_env import RubiksCubeEnv
+
+    class MockRubiksModel:
+        device = "cpu"
+
+        def predict(self, obs, deterministic=True):
+            return 0, None  # U
+
+    env = RubiksCubeEnv(scramble_moves=1, max_steps=5, distance_weight=0.0)
+    env.reset(seed=0)
+    frames, _reward = _run_episode(MockRubiksModel(), env)
+    assert len(frames) > 0
+    assert frames[0]["selected_action"] in (
+        "U", "U'", "D", "D'", "L", "L'", "R", "R'", "F", "F'", "B", "B'",
+    )
+    assert "faces" in frames[0]
+    assert len(frames[0]["faces"]) == 6
+    assert len(frames[0]["grid"]) == 54
+    assert "heuristic" in frames[0]
+
+

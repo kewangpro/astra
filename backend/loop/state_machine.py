@@ -2768,6 +2768,9 @@ class LoopStateMachine:
             "Snake-v0": {"food_reward", "death_penalty", "distance_weight", "survival_bonus"},
             "Tetris-v0": {"max_steps", "line_clear_multiplier", "piece_placement", "death_penalty"},
             "Game2048-v0": {"max_steps", "merge_multiplier", "empty_tile_bonus", "corner_bonus"},
+            "RubiksCube-v0": {
+                "scramble_moves", "max_steps", "solve_bonus", "step_penalty", "distance_weight",
+            },
             "MinAtar-Breakout-v0": {"max_steps", "brick_reward", "paddle_hit_reward", "death_penalty"},
             "MinAtar-v0": {"max_steps", "brick_reward", "paddle_hit_reward", "death_penalty"},
             "MinAtar-SpaceInvaders-v0": {"max_steps", "alien_kill_reward", "wave_clear_bonus", "death_penalty"},
@@ -3362,7 +3365,7 @@ class LoopStateMachine:
                             ep_val = float(info.get(metric_name, 0))
                     values.append(ep_val)
                 env.close()
-                if metric_name in ("task_success", "pass_rate", "success_rate"):
+                if metric_name in ("task_success", "pass_rate", "success_rate", "solve_rate"):
                     return float(np.mean(values)) if values else None
                 return float(max(values)) if values else None
 
@@ -3386,7 +3389,7 @@ class LoopStateMachine:
                 values.append(ep_val)
 
             env.close()
-            if metric_name in ("task_success", "pass_rate", "success_rate"):
+            if metric_name in ("task_success", "pass_rate", "success_rate", "solve_rate"):
                 return float(np.mean(values)) if values else None
             return float(max(values)) if values else None
         except Exception as exc:

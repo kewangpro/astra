@@ -92,8 +92,26 @@ def test_run_episode_actor_critic_2048():
 
 def test_run_episode_explainability_sb3():
     """_run_episode computes Q-values, action probabilities, and entropy for SB3 DQN models."""
-    register_2048()
-    env = gym.make("Game2048-v0", max_steps=5)
+    import numpy as np
+    from envs.game2048_env import Game2048Env
+
+    env = Game2048Env(max_steps=5)
+    # _run_episode calls reset(); pin a board where LEFT (action 2) is always legal.
+    fixed = np.array([
+        [0, 0, 0, 2],
+        [0, 0, 0, 0],
+        [0, 0, 0, 0],
+        [0, 0, 0, 0],
+    ], dtype=np.int32)
+    _orig_reset = env.reset
+
+    def _pinned_reset(*, seed=None, options=None):
+        obs, info = _orig_reset(seed=seed, options=options)
+        env._board = fixed.copy()
+        env._update_max_tile()
+        return env._get_obs(), info
+
+    env.reset = _pinned_reset  # type: ignore[method-assign]
 
     mock_model = MagicMock()
     mock_model.predict.return_value = (2, None)

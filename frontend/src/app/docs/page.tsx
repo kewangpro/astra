@@ -23,7 +23,7 @@ const TASKS: Task[] = [
     id: "environment-rl",
     task: "Environment RL",
     summary:
-      "A policy learns from the environment’s own reward (AstraGym gymnasium:* / agent_gym_vector × AstraRL sb3_*). This is the only task that may switch algorithms when a run plateaus. Online algorithms (PPO, A2C) update from fresh rollouts; off-policy algorithms (DQN, SAC, TD3) reuse a replay buffer. Environments include Snake, Tetris, 2048, the MinAtar suite, Grid Pac-Man, AgentGym, and a standard Gymnasium id.",
+      "A policy learns from the environment’s own reward (AstraGym gymnasium:* / agent_gym_vector × AstraRL sb3_*). This is the only task that may switch algorithms when a run plateaus. Online algorithms (PPO, A2C) update from fresh rollouts; off-policy algorithms (DQN, SAC, TD3) reuse a replay buffer. Environments include Snake, Tetris, 2048, Rubik's Cube, the MinAtar suite, Grid Pac-Man, AgentGym, and a standard Gymnasium id.",
     algorithms: [
       {
         name: "PPO",

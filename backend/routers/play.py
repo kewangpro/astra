@@ -258,6 +258,7 @@ def _run_episode(model, env) -> tuple[list[dict], float]:
     is_tetris = hasattr(base_env, "_lines_cleared_episode")
     is_snake = hasattr(base_env, "_snake")
     is_2048 = hasattr(base_env, "_max_tile")
+    is_rubiks = hasattr(base_env, "get_viewer_faces") and hasattr(base_env, "_cube")
     is_agent_gym = hasattr(base_env, "_required_sequence")
     is_minatar = (
         hasattr(base_env, "_bricks")
@@ -274,6 +275,8 @@ def _run_episode(model, env) -> tuple[list[dict], float]:
         action_names = ["UP", "RIGHT", "DOWN", "LEFT"]
     elif is_2048:
         action_names = ["UP", "DOWN", "LEFT", "RIGHT"]
+    elif is_rubiks:
+        action_names = ["U", "U'", "D", "D'", "L", "L'", "R", "R'", "F", "F'", "B", "B'"]
     elif hasattr(base_env, "_bricks"):  # MinAtar Breakout
         action_names = ["NOOP", "LEFT", "RIGHT"]
     elif hasattr(base_env, "_alien_dir"):  # MinAtar Space Invaders
@@ -358,6 +361,8 @@ def _run_episode(model, env) -> tuple[list[dict], float]:
             grid = _snake_viewer_grid(base_env)
         elif is_2048:
             grid = base_env.get_viewer_grid()
+        elif is_rubiks:
+            grid = base_env.get_viewer_grid()
         elif is_minatar:
             grid = base_env.get_viewer_grid()
         elif is_agent_gym:
@@ -376,6 +381,11 @@ def _run_episode(model, env) -> tuple[list[dict], float]:
             "entropy": round(entropy, 3) if entropy is not None else None,
             "selected_action": chosen_name,
         }
+        if is_rubiks:
+            frame["faces"] = base_env.get_viewer_faces()
+            frame["heuristic"] = int(base_env._heuristic())
+            frame["solved"] = int(base_env._is_solved())
+            frame["scramble_moves"] = int(getattr(base_env, "_scramble_applied", 0))
         if is_agent_gym:
             dialogue = {}
             if hasattr(base_env, "dialogue_state"):

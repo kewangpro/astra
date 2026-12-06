@@ -7,7 +7,7 @@
 ---
 
 ## 1. Executive Summary
-ASTRA is an autonomous agent designed to manage the end-to-end lifecycle of Reinforcement Learning (RL) and Machine Learning (ML) training. It leverages lessons from high-performance Snake, Tetris, 2048, the MinAtar arcade suite (Breakout, Space Invaders, Asteroids, Asterix, Freeway, Seaquest), Grid Pac-Man, and MultiTurnAgentGym AI implementations to automate curriculum shifts, reward shaping, tournament evaluation, and competitive benchmarking.
+ASTRA is an autonomous agent designed to manage the end-to-end lifecycle of Reinforcement Learning (RL) and Machine Learning (ML) training. It leverages lessons from high-performance Snake, Tetris, 2048, Rubik's Cube, the MinAtar arcade suite (Breakout, Space Invaders, Asteroids, Asterix, Freeway, Seaquest), Grid Pac-Man, and MultiTurnAgentGym AI implementations to automate curriculum shifts, reward shaping, tournament evaluation, and competitive benchmarking.
 
 
 ## 2. Problem Statement
@@ -21,7 +21,7 @@ Manual ML training is repetitive and error-prone. Engineers often spend hours:
 - **Autonomy**: Reduce human intervention in the training loop by 80%.
 - **Optimization**: Discover better hyperparameter and reward configurations through automated experimentation.
 - **Observability**: Provide high-fidelity insights into *why* a model is performing via feature map analysis.
-- **Portability**: Create a system that can be easily plugged into different environments (Snake, Tetris, 2048, MinAtar arcade suite, Grid Pac-Man, MultiTurnAgentGym, Finance, etc.).
+- **Portability**: Create a system that can be easily plugged into different environments (Snake, Tetris, 2048, Rubik's Cube, MinAtar arcade suite, Grid Pac-Man, MultiTurnAgentGym, Finance, etc.).
 
 ## 4. Key Features
 
@@ -38,6 +38,7 @@ Manual ML training is repetitive and error-prone. Engineers often spend hours:
 - Supported game environments expose configurable reward shaping parameters:
   - **Snake-v0**: `food_reward`, `death_penalty`, `survival_bonus`, `distance_weight`.
   - **Game2048-v0**: `merge_multiplier`, `empty_tile_bonus`, `corner_bonus`.
+  - **RubiksCube-v0**: `scramble_moves`, `max_steps`, `solve_bonus`, `step_penalty`, `distance_weight`.
   - **MinAtar Suite** (`MinAtar-Breakout-v0`, `MinAtar-SpaceInvaders-v0`, `MinAtar-Asteroids-v0`, `MinAtar-Asterix-v0`, `MinAtar-Freeway-v0`, `MinAtar-Seaquest-v0`): `brick_reward`, `alien_kill_reward`, `asteroid_hit_reward`, `gold_reward`, `cross_reward`, `enemy_kill_reward`, `diver_rescue_reward`, `death_penalty`.
   - **GridPacMan-v0**: `pellet_reward`, `power_reward`, `ghost_eat_reward`, `clear_bonus`, `death_penalty`.
   At escalation level 3 the pivot agent proposes `env_kwargs` overrides from the **current** env's allowlist (`env_reward_guidance(env_id)` — Seaquest uses diver/oxygen keys, not Snake `food_reward`). These flow through pivot → plan → code generator → `astragym.make()` automatically.
@@ -53,7 +54,7 @@ Manual ML training is repetitive and error-prone. Engineers often spend hours:
 ### 4.5. Smart Visualizer
 - Automatically captures video of "Breakthrough Moments."
 - Generates CNN activation maps and feature plots.
-- **Play / inference**: Live canvas on `/models/{id}` for Gym policies (Snake, Tetris, 2048, MinAtar suite, Grid Pac-Man, AgentGym). Non-game / routing LoRA champions use a prompt → completion panel backed by Mini SSH inference. Missions train; models run the checkpoint.
+- **Play / inference**: Live canvas on `/models/{id}` for Gym policies (Snake, Tetris, 2048, Rubik's Cube, MinAtar suite, Grid Pac-Man, AgentGym). Non-game / routing LoRA champions use a prompt → completion panel backed by Mini SSH inference. Missions train; models run the checkpoint.
 - **Tournament**: Gym arenas stay fixed-seed rollouts. Routing / NLP arenas rank LoRA adapters from registered suite metrics and may crown a domain champion.
 
 ### 4.6. Autonomous Iteration Loop
@@ -78,7 +79,7 @@ Manual ML training is repetitive and error-prone. Engineers often spend hours:
 - **Recipe Evolution**: ASTRA can treat a recipe as a "DNA" strand, mutating and improving it across different training runs to discover universal "Golden Recipes" for specific domains (e.g., "The Golden Snake Recipe").
 
 ### 4.10. Predefined "Golden" Recipes
-- ASTRA ships with a set of **Predefined Base Recipes** derived from proven, high-performance training runs (e.g., Snake, Tetris, 2048, MinAtar arcade, and Grid Pac-Man).
+- ASTRA ships with a set of **Predefined Base Recipes** derived from proven, high-performance training runs (e.g., Snake, Tetris, 2048, Rubik's Cube, MinAtar arcade, and Grid Pac-Man).
 - These recipes serve as the "Initial Knowledge" of the system, allowing users to achieve expert-level results on day one for common tasks.
 
 ### 4.11. Crash-Safe Mission Persistence

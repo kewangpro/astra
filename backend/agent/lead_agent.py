@@ -88,6 +88,8 @@ Available environments:
     Use "Tetris-v0" when the goal mentions Tetris.
   - Custom ASTRA env: "Game2048-v0" (4×4 grid, discrete 4-action UP/DOWN/LEFT/RIGHT, score reward)
     Use "Game2048-v0" when the goal mentions 2048.
+  - Custom ASTRA env: "RubiksCube-v0" (3×3 cube, Discrete(12) face turns, solve_rate goal)
+    Use "RubiksCube-v0" when the goal mentions Rubik, Rubiks, or cube puzzle.
   - Custom ASTRA env: "MinAtar-Breakout-v0" (10×10 grid, discrete 3-action NOOP/LEFT/RIGHT, brick reward)
     Use "MinAtar-Breakout-v0" when the goal mentions Breakout.
   - Custom ASTRA env: "MinAtar-SpaceInvaders-v0" (10×10 grid, discrete 4-action NOOP/LEFT/RIGHT/FIRE, alien kill reward)
@@ -181,6 +183,12 @@ _ENV_REWARD_GUIDANCE: dict[str, str] = {
     "Game2048-v0": (
         "Valid env_kwargs ONLY: max_steps, merge_multiplier, empty_tile_bonus, corner_bonus. "
         "Example: {\"merge_multiplier\": 1.5, \"empty_tile_bonus\": 0.2, \"corner_bonus\": 1.0}."
+    ),
+    "RubiksCube-v0": (
+        "Valid env_kwargs ONLY: scramble_moves, max_steps, solve_bonus, step_penalty, distance_weight. "
+        "Raise scramble_moves only after short depths solve. Anneal distance_weight to reduce "
+        "heuristic farming. Example: {\"scramble_moves\": 5, \"solve_bonus\": 12.0, "
+        "\"step_penalty\": -0.1, \"distance_weight\": 0.05, \"max_steps\": 80}."
     ),
     "Tetris-v0": (
         "Valid env_kwargs ONLY: max_steps, line_clear_multiplier, piece_placement, death_penalty. "

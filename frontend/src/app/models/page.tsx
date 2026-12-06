@@ -12,6 +12,7 @@ const ENV_OPTIONS = [
   { id: "Tetris-v0", label: "Tetris-v0" },
   { id: "MultiTurnAgentGym-v0", label: "Agent Gym (Multi-Turn)" },
   { id: "Game2048-v0", label: "2048 (Lookahead)" },
+  { id: "RubiksCube-v0", label: "Rubik's Cube" },
   { id: "MinAtar-Breakout-v0", label: "MinAtar Breakout" },
   { id: "MinAtar-SpaceInvaders-v0", label: "MinAtar Space Invaders" },
   { id: "MinAtar-Asteroids-v0", label: "MinAtar Asteroids" },
@@ -362,6 +363,7 @@ export default function ModelsPage() {
               <option value="Snake">Snake</option>
               <option value="Tetris">Tetris</option>
               <option value="2048">2048</option>
+              <option value="Rubiks">Rubik's Cube</option>
               <option value="MinAtar">MinAtar</option>
               <option value="routing">Routing</option>
               <option value="nlp">NLP</option>

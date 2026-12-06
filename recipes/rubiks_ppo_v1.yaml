@@ -1,0 +1,58 @@
+name: rubiks_ppo_v1
+version: "1.0.0"
+created_at: "2026-12-04"
+task_type: rl
+gym_id: gymnasium:RubiksCube-v0
+learner_id: sb3_ppo
+domain: RubiksCube
+env_id: RubiksCube-v0
+algorithm: PPO
+description: >
+  PPO sibling for RubiksCube-v0. Same Discrete(12) face turns and 54-D sticker
+  observation as rubiks_dqn_v1. Curriculum raises scramble_moves after short
+  depths are learned.
+
+target_metric:
+  solve_rate: 0.3
+
+metric_ceiling:
+  solve_rate: 1.0
+
+hyperparameters:
+  learning_rate: 0.0003
+  lr_schedule: linear
+  gamma: 0.99
+  gae_lambda: 0.95
+  n_steps: 2048
+  batch_size: 64
+  n_epochs: 10
+  clip_range: 0.2
+  ent_coef: 0.01
+  vf_coef: 0.5
+  max_grad_norm: 0.5
+  policy_kwargs:
+    net_arch: [256, 256]
+  total_timesteps: 500000
+  telemetry_interval: 2048
+  eval_episodes: 20
+
+reward_shaping:
+  solve_bonus: 10.0
+  step_penalty: -0.1
+  distance_weight: 0.1
+
+env_kwargs:
+  scramble_moves: 3
+  max_steps: 50
+  solve_bonus: 10.0
+  step_penalty: -0.1
+  distance_weight: 0.1
+
+curriculum:
+  phases:
+    - scramble_moves: 1
+      timesteps: 80000
+    - scramble_moves: 3
+      timesteps: 160000
+    - scramble_moves: 5
+      timesteps: 260000

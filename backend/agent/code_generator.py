@@ -69,6 +69,15 @@ from envs.game2048_env import register as _register_2048
 _register_2048()
 """
 
+_RUBIKS_SETUP = """\
+import sys as _sys
+_sys.path.insert(0, "{project_root}")
+import astragym
+import astrarl
+from envs.rubiks_cube_env import register as _register_rubiks
+_register_rubiks()
+"""
+
 _MINATAR_SETUP = """\
 import sys as _sys
 _sys.path.insert(0, "{project_root}")
@@ -2474,6 +2483,9 @@ _ENV_RECIPE: dict = {
     "Tetris-v0": "tetris_actor_critic_v1.yaml",
     "Game2048-v0": "game2048_dqn_v1.yaml",
     "Game2048-v0/LOOKAHEAD_DQN": "game2048_lookahead_dqn_v1.yaml",
+    "RubiksCube-v0": "rubiks_dqn_v1.yaml",
+    "RubiksCube-v0/DQN": "rubiks_dqn_v1.yaml",
+    "RubiksCube-v0/PPO": "rubiks_ppo_v1.yaml",
     "MinAtar-Breakout-v0": "minatar_breakout_dqn_v1.yaml",
     "MinAtar-v0": "minatar_breakout_dqn_v1.yaml",
     "MinAtar-SpaceInvaders-v0": "minatar_space_invaders_dqn_v1.yaml",
@@ -3313,6 +3325,11 @@ class CodeGenerator:
                 elif env_id in ("Game2048-v0", "2048") and "register" not in code:
                     code = _GAME2048_SETUP.format(project_root=_proj_root) + "\n" + code
                     logger.info("CodeGenerator: injected Game2048-v0 registration preamble")
+                elif (
+                    env_id in ("RubiksCube-v0", "RubikCube-v0") or "rubik" in str(env_id).lower()
+                ) and "register" not in code:
+                    code = _RUBIKS_SETUP.format(project_root=_proj_root) + "\n" + code
+                    logger.info("CodeGenerator: injected RubiksCube-v0 registration preamble")
                 elif env_id in (
                     "MinAtar-Breakout-v0", "MinAtar-v0", "minatar", "minatar-breakout",
                     "MinAtar-SpaceInvaders-v0", "MinAtar-Space-Invaders-v0", "minatar-space-invaders",
@@ -4147,6 +4164,8 @@ class CodeGenerator:
                 env_setup = _TETRIS_SETUP.format(project_root=_project_root)
             elif env_id in ("Game2048-v0", "2048"):
                 env_setup = _GAME2048_SETUP.format(project_root=_project_root)
+            elif env_id in ("RubiksCube-v0", "RubikCube-v0") or "rubik" in env_id.lower():
+                env_setup = _RUBIKS_SETUP.format(project_root=_project_root)
             elif "minatar" in env_id.lower() or env_id.lower() in ("asterix", "freeway", "seaquest"):
                 env_setup = _MINATAR_SETUP.format(project_root=_project_root)
             elif env_id in ("GridPacMan-v0", "PacMan-v0") or "pacman" in env_id.lower() or "pac-man" in env_id.lower():
@@ -4446,18 +4465,21 @@ class CodeGenerator:
             )
             return code
         has_grid_dims = "grid_h" in phase0 and "grid_w" in phase0
+        has_scramble = "scramble_moves" in phase0
 
         phases_repr = json.dumps(phases, indent=4)
-        # env_kwargs without grid dims (those come from each phase, when present)
-        base_kw = {k: v for k, v in env_kwargs.items() if k not in ("grid_h", "grid_w")}
+        # env_kwargs without per-phase keys (those come from each phase, when present)
+        _phase_keys = {"grid_h", "grid_w", "scramble_moves"}
+        base_kw = {k: v for k, v in env_kwargs.items() if k not in _phase_keys}
         kw_str = (", " + ", ".join(f"{k}={v!r}" for k, v in base_kw.items())) if base_kw else ""
         grid_kw_str = ', grid_h=_ph["grid_h"], grid_w=_ph["grid_w"]' if has_grid_dims else ""
+        scramble_kw_str = ', scramble_moves=_ph["scramble_moves"]' if has_scramble else ""
 
         _gym_id = env_id if str(env_id).startswith("gymnasium:") else f"gymnasium:{env_id}"
         curriculum_block = (
             f'_CURRICULUM_PHASES = {phases_repr}\n'
             f'for _ph_idx, _ph in enumerate(_CURRICULUM_PHASES):\n'
-            f'    _ph_gym = astragym.make("{_gym_id}"{kw_str}{grid_kw_str})\n'
+            f'    _ph_gym = astragym.make("{_gym_id}"{kw_str}{grid_kw_str}{scramble_kw_str})\n'
             f'    _ph_env = _ph_gym.raw_env\n'
             f'    model.set_env(_ph_env)\n'
             f'    callback._phase_best_metric = 0\n'

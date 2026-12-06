@@ -13,6 +13,9 @@ def register_for_env_id(env_id: str) -> None:
     elif eid in ("Game2048-v0", "2048"):
         from envs.game2048_env import register as _reg
         _reg()
+    elif eid in ("RubiksCube-v0", "RubikCube-v0") or "rubik" in key:
+        from envs.rubiks_cube_env import register as _reg
+        _reg()
     elif eid in ("MinAtar-Breakout-v0", "MinAtar-v0", "minatar", "minatar-breakout"):
         from envs.minatar_env import register as _reg
         _reg()

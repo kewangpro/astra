@@ -34,6 +34,7 @@ export function envIdFromDomain(domain: string): string {
   if (d.includes("breakout") || d.includes("minatar")) return "MinAtar-Breakout-v0";
   if (d.includes("tetris")) return "Tetris-v0";
   if (d.includes("2048")) return "Game2048-v0";
+  if (d.includes("rubik")) return "RubiksCube-v0";
   if (d.includes("snake")) return "Snake-v0";
   if (d.includes("agentgym") || d.includes("agent gym") || d.includes("multiturnagent")) {
     return "MultiTurnAgentGym-v0";
@@ -47,6 +48,7 @@ export function isPlayableEnv(envId: string): boolean {
     d.includes("snake") ||
     d.includes("tetris") ||
     d.includes("2048") ||
+    d.includes("rubik") ||
     d.includes("minatar") ||
     d.includes("breakout") ||
     d.includes("seaquest") ||

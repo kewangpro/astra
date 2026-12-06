@@ -1,6 +1,6 @@
 # ASTRA: Implementation Roadmap
 
-This document outlines the architectural implementation roadmap for `ASTRA` in **twelve thematic epochs**. Phase numbers are **monotonic** (historical order); epoch membership is **thematic** (a later phase can extend an earlier epoch). Roughly ~10–18 phases per epoch.
+This document outlines the architectural implementation roadmap for `ASTRA` in **thirteen thematic epochs**. Phase numbers are **monotonic** (historical order); epoch membership is **thematic** (a later phase can extend an earlier epoch). Roughly ~10–18 phases per epoch.
 
 ## Strategic Epoch Roadmap
 
@@ -10,7 +10,7 @@ This document outlines the architectural implementation roadmap for `ASTRA` in *
 | **Epoch 2: High-Throughput RL & Lookahead** | Snake/Tetris Gym envs, lookahead DQN/PPO/A2C, flood-fill features, curriculum | 17–24, 31–32 | 10 | ✅ |
 | **Epoch 3: Distributed Post-Training Foundation** | SSH Mini, DPO/GRPO, Nodes HUD, checkpoint chaining, convergence/ceiling guards | 25–41 | 17 | ✅ |
 | **Epoch 4: Distill / RFT / Prompt & Mission Product** | Distill, RFT, prompt tasks; Kanban/completed archive; eval & loop harden | 42–50, 67–73, 75–77, 82 | 19 | ✅ |
-| **Epoch 5: Arcade Suite & Live Play** | MinAtar suite, Grid Pac-Man, 2048, play-on-models, policy auditor, `gym.make` pin | 51–54, 65, 74, 79, 81, 83–85 | 12 | ✅ |
+| **Epoch 5: Arcade Suite & Live Play** | MinAtar suite, Grid Pac-Man, 2048, Rubik's Cube, play-on-models, policy auditor, `gym.make` pin | 51–54, 65, 74, 79, 81, 83–85, 131 | 13 | ✅ |
 | **Epoch 6: Registry, Multi-Stage FT & STaR** | Model registry & tournaments; SFT→DPO→GRPO conductor; STaR; recipe lineage polish | 55–63, 66, 78, 80, 86 | 13 | ✅ |
 | **Epoch 7: AgentGym & Agentic RL** | MultiTurnAgentGym PPO env; AgentGym harden; Agent GRPO (`agrpo`) + e2e stubs | 64, 98–100 | 4 | ✅ |
 | **Epoch 8: OPD, Focused RFT & Calibrated Decisions** | OPD; focused RFT lineage; RLCD; decision foundation → product `c7b78` | 87–97 | 11 | ✅ |
@@ -3164,3 +3164,13 @@ Reinforcement pre-training (arXiv 2506.08007) as a first-class worker. Routing G
 - [x] **CPT** — `task_type: cpt` / `mlx_cpt`. Offline full-sequence CE on `{"text"}` (`mask_prompt` false). Goal is tailed `eval_loss`. Smoke `recipes/cpt_smoke_v1.yaml`. Chat SFT stays `mlx_sft`.
 - [x] **Docs** — DESIGN §1–§2.6, IMPLEMENT platform contracts, PRD §4.19/§4.23, UX_SPEC goal bar / completed tabs / §2.6, README package table, `/docs`.
 - [x] **Tests** — `tests/unit/test_rpt.py` (prefix reward, flat skip, mixed `grpo_loss_single`, facade argv, wrapper safety). Catalog enum includes `rpt`.
+
+## Phase 131: RubiksCube-v0 Environment RL (2026-12-04, Epoch 5)
+
+3×3 Rubik's Cube as a platform Gym env under Environment RL (SB3 DQN/PPO).
+
+- [x] **Env** — `envs/rubiks_cube_env.py`: `Discrete(12)` face turns, `Box(54,)` sticker obs, scramble curriculum knobs, dense shaping (`step_penalty`, `distance_weight`, `solve_bonus`). Goal metric `solve_rate` (mean of terminal `info["solve_rate"]`).
+- [x] **Recipes** — `recipes/rubiks_dqn_v1.yaml`, `recipes/rubiks_ppo_v1.yaml` with `scramble_moves` curriculum phases.
+- [x] **Orchestrator** — `_RUBIKS_SETUP` + `_ENV_RECIPE` keys; lead-agent reward guidance; `state_machine` `_KNOWN` allowlist; curriculum injector passes `scramble_moves` per phase; goal-eval means `solve_rate`.
+- [x] **Play** — action names `U/U'/…`; `faces` payload; `RubiksPlayer` net viewer; `isPlayableEnv` / tournament `ENV_OPTIONS`.
+- [x] **Tests** — `tests/unit/test_rubiks_cube_env.py` plus recipe/`_ENV_RECIPE` smoke.
