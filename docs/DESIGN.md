@@ -247,6 +247,8 @@ The remote wrapper passes `--cases` when the recipe sets `cases`, omits `--routi
 
 **Code generation.** The coder writes `train.py`. Mechanical post-patches exist because a 7B coder will omit imports, `register()`, or env construction, and a healer that treats every `NameError` as a missing import can swap in the wrong env. SFT falls back to a canonical runner when the AST is bad. Gym-coupled SB3 scripts use `astragym.make(gym_id)` + `astrarl.make(learner_id, …)` (no bare `gym.make`); legacy `gym.make` is rewritten to AstraGym.
 
+Every shipped recipe, with its schema, resolution order, and per-game design choices, is documented in [RECIPES.md](RECIPES.md).
+
 **Custom environment trainers.** A recipe or the loop can set `plan["trainer_type"]`; codegen then uses that trainer's template instead of the SB3 one (and, for `autodidactic_value`, no LLM call at all). `actor_critic` and `lookahead_*` are LLM-written PyTorch loops that use `get_next_states()`. `autodidactic_value` (RubiksCube-v0, recipe `rubiks_autodidactic_v1`) is a deterministic script: it regresses scramble depth on backward-scramble states, writes `value_net.pt`, and records `eval_search: beam` in `train_config.json`. The checkpoint has no policy. Goal eval returns the beam-search `solve_rate` at the base `scramble_moves`. Play uses `BeamPlayer`. `benchmark._rollout` returns the beam solve rate, and the tournament scores each episode solved or not. The recipe sets `algorithm: PPO` only so the named-recipe match accepts it; no PPO runs.
 
 ```mermaid

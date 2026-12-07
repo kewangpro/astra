@@ -47,6 +47,7 @@ ASTRA is an AI agent system that orchestrates end-to-end ML/RL training autonomo
 |---|---|
 | [PRD.md](docs/PRD.md) | Product requirements & feature definitions |
 | [DESIGN.md](docs/DESIGN.md) | Technical architecture & component design |
+| [RECIPES.md](docs/RECIPES.md) | Every platform recipe: schema, resolution rules, lifecycle, per-recipe key designs |
 | [IMPLEMENT.md](docs/IMPLEMENT.md) | Phase-by-phase implementation roadmap |
 | [UX_SPEC.md](docs/UX_SPEC.md) | Dashboard UX specification |
 | Product VENDOR / finetune ops docs | Remote Mini workspace + pip-only Astra packages (per product repo) |
