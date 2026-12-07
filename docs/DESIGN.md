@@ -199,7 +199,7 @@ A task is the objective. An algorithm is the update rule under that task. `task_
 
 | Task | Algorithms |
 |---|---|
-| Environment RL | PPO, DQN, A2C, SAC, TD3 (`rl`) |
+| Environment RL | PPO, DQN, A2C, SAC, TD3 (`rl`); some envs also use a custom `trainer_type` (`actor_critic`, `lookahead_*`, `autodidactic_value`) that replaces the SB3 loop |
 | Reinforcement fine-tuning | GRPO (`grpo`), DPO (`dpo`) |
 | Agentic RL | Agent GRPO (`agrpo`) |
 | Supervised fine-tuning | SFT (`sft`, `mlx_lora`), distillation (`distill`), rejection sampling (`rft`), STaR (`star`) |
@@ -217,6 +217,7 @@ A task is the objective. An algorithm is the update rule under that task. `task_
 |---|---|---|---|
 | **Online** | Env: PPO, A2C; LM: GRPO, Agent GRPO (`agrpo`); OPD (student rollouts); RPT (prefix rollouts) | AstraRL for gym-coupled workers; AstraPreTrain for RPT (reuses AstraRL `collect_group` + `grpo_math`) | On-policy samples from the live policy each step |
 | **Offline** | Env: DQN/SAC/TD3 (replay) | AstraRL | Replay buffer, but still `astragym` × `sb3_*` |
+| **Offline** | Env: `autodidactic_value` (Rubik's Cube value net) | In-tree `trainer_type`, not AstraRL | Regression on backward scrambles the simulator generates; no policy rollouts. Solved by beam search at eval and play. |
 | **Offline** | LM: DPO, SFT, distill, RFT survivors, STaR JSONL, RLCD `--cases` | AstraTune | Fixed preference pairs / labeled JSONL; no AstraGym |
 | **Offline** | LM: CPT (`cpt`) on raw `{"text"}` | AstraPreTrain | Full-sequence CE (`mask_prompt` false). Goal is `eval_loss`. Smoke: `cpt_smoke_v1`. |
 | **Mixed** | DPO can *harvest* pairs online then optimize offline; RFT samples then SFT | AstraTune | Collection ≠ the loss; workers stay dataset-family |
@@ -245,6 +246,23 @@ The remote wrapper passes `--cases` when the recipe sets `cases`, omits `--routi
 **Environments.** Arcade envs are 10×10 NumPy Gym wrappers. Seaquest, Asterix, and Grid Pac-Man follow their source rules closely enough that play and checkpoints stay honest (oxygen/surface, spawn/ramp, leftover ghosts chase, mouth faces movement). Env classes load lazily so importing the package does not load every game.
 
 **Code generation.** The coder writes `train.py`. Mechanical post-patches exist because a 7B coder will omit imports, `register()`, or env construction, and a healer that treats every `NameError` as a missing import can swap in the wrong env. SFT falls back to a canonical runner when the AST is bad. Gym-coupled SB3 scripts use `astragym.make(gym_id)` + `astrarl.make(learner_id, …)` (no bare `gym.make`); legacy `gym.make` is rewritten to AstraGym.
+
+**Custom environment trainers.** A recipe or the loop can set `plan["trainer_type"]`; codegen then uses that trainer's template instead of the SB3 one (and, for `autodidactic_value`, no LLM call at all). `actor_critic` and `lookahead_*` are LLM-written PyTorch loops that use `get_next_states()`. `autodidactic_value` (RubiksCube-v0, recipe `rubiks_autodidactic_v1`) is a deterministic script: it regresses scramble depth on backward-scramble states, writes `value_net.pt`, and records `eval_search: beam` in `train_config.json`. The checkpoint has no policy. Goal eval returns the beam-search `solve_rate` at the base `scramble_moves`. Play uses `BeamPlayer`. `benchmark._rollout` returns the beam solve rate, and the tournament scores each episode solved or not. The recipe sets `algorithm: PPO` only so the named-recipe match accepts it; no PPO runs.
+
+```mermaid
+flowchart LR
+  Recipe["recipe sets trainer_type autodidactic_value"]
+  Plan["plan trainer_type via recipe_trainer_type"]
+  Script["CodeGenerator writes deterministic train.py"]
+  Ckpt["checkpoints value_net.pt best_model.pth trainer_type.txt train_config.json"]
+  Goal["goal eval beam solve_rate at base scramble_moves"]
+  Play["play BeamPlayer"]
+  Bench["benchmark and tournament BeamPlayer solved or not"]
+  Recipe --> Plan --> Script --> Ckpt
+  Ckpt --> Goal
+  Ckpt --> Play
+  Ckpt --> Bench
+```
 
 **Remote fine-tune.** Mini holds a product **workspace** (e.g. `~/finetune`) plus an editable Astra tree (`~/astra-pkg` by default) and runs trainers under `~/finetune-env`. Canned wrappers bake a **path triad** (absolute paths at codegen). Train stdout (`sandbox.log`) is SSH-tailed (full-log catch-up on reattach): noise-filtered lines → **`emit_log`** (Event Stream narrative) and metric extractors → **`emit_metric`** (Metric History / Gap / goal). Orchestrator lifecycle stays **`emit_status`**. LogStream is **not** a regex-reconstructed status checklist — unknown trainer banners still appear as `type=log`. Metric-required lines: [`astratune/stdout_contract.py`](../astratune/stdout_contract.py); UX: [UX_SPEC §2.2](UX_SPEC.md). Path-verify smokes set `steps_per_eval` far above train length (baseline + final only). The DPO/GRPO reliability gate prefers the log's `Eval every N steps` over plan HP and does **not** treat that end-only SPE as pairs-collapsed. DPO and routing GRPO both ensure `<save-dir>/best/` after Final Eval; exit sync can promote final adapters into local `checkpoints/best/` if `best/` was still missing (manifest `file_exists`).
 
@@ -303,7 +321,7 @@ Where training runs.
 
 ### 2.8. Evaluator and introspection
 
-**AstraEval** owns authoritative mission gates when `suite_id@rev` is stamped: `suite.run(ckpt) → {primary, case_ids}`, suite ceilings at create, FailSlice emit into AstraData, and **Gym** tournament seeds (`2000 + ep`). On `/models/{id}`, Gym policies play from that checkpoint's `train_config` env (same table the Gym tournament uses). Routing / NLP LoRA cards use a Mini-backed prompt playground (`POST /registry/models/{id}/infer`); their Head-to-Head arena ranks registered suite metrics (`pass_rate` / `eval_loss`), not live rollouts. Arcade **benchmark / stress** helpers remain for introspection outside suite-gated missions. **Saliency** and a **policy auditor** (action distribution, entropy) explain Gym play pages.
+**AstraEval** owns authoritative mission gates when `suite_id@rev` is stamped: `suite.run(ckpt) → {primary, case_ids}`, suite ceilings at create, FailSlice emit into AstraData, and **Gym** tournament seeds (`2000 + ep`). On `/models/{id}`, Gym policies play from that checkpoint's `train_config` env (same table the Gym tournament uses). Routing / NLP LoRA cards use a Mini-backed prompt playground (`POST /registry/models/{id}/infer`); their Head-to-Head arena ranks registered suite metrics (`pass_rate` / `eval_loss`), not live rollouts. Search-based checkpoints (`trainer_type.txt` = `autodidactic_value`) have no policy, so they play by beam search over `value_net.pt` and score solved or not in the tournament. Arcade **benchmark / stress** helpers remain for introspection outside suite-gated missions. **Saliency** and a **policy auditor** (action distribution, entropy) explain Gym play pages.
 
 ### 2.9. Resilience
 
