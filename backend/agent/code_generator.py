@@ -3427,11 +3427,18 @@ class CodeGenerator:
             config_path = os.path.join(checkpoint_dir, "train_config.json")
             os.makedirs(checkpoint_dir, exist_ok=True)
             _env_id = plan.get("env_id", "")
+            _algo = canonicalize_algorithm(plan.get("algorithm", "PPO")) or "PPO"
+            # Eval-time search depth (0 = policy only). Read by goal eval and play;
+            # only recipes opt in, so default missions are unchanged.
+            _eval_lookahead = int(
+                _load_recipe_for_env(_env_id, _algo, plan.get("recipe")).get("eval_lookahead", 0) or 0
+            )
             train_cfg = {
-                "algorithm": canonicalize_algorithm(plan.get("algorithm", "PPO")) or "PPO",
+                "algorithm": _algo,
                 "env_id": _env_id,
                 "env_kwargs": _resolve_env_kwargs(_env_id, plan.get("env_kwargs"), plan.get("recipe")),
                 "trainer_type": plan.get("trainer_type", ""),
+                "eval_lookahead": _eval_lookahead if _eval_lookahead in (1, 2) else 0,
             }
             with open(config_path, "w") as f:
                 _json.dump(train_cfg, f)
@@ -4521,10 +4528,14 @@ class CodeGenerator:
             f'    _ph_env = _ph_gym.raw_env\n'
             f'    model.set_env(_ph_env)\n'
             f'    callback._phase_best_metric = 0\n'
+            f'    callback._phase_results = []\n'
+            f'    callback._phase_gate = _ph.get("advance_when", {{}}).get("{metric_name}")\n'
+            f'    callback._phase_gate_window = int(_ph.get("gate_window", 50))\n'
+            f'    callback._phase_gate_hit = False\n'
             f'    logging.info("Curriculum phase %d/%d: %s", _ph_idx + 1, len(_CURRICULUM_PHASES), _ph)\n'
             f'    model.learn(total_timesteps=_ph["{duration_key}"], callback=callback,\n'
             f'                reset_num_timesteps=(_ph_idx == 0))\n'
-            f'    logging.info("Phase %d done — best_{metric_name}=%d", _ph_idx + 1, callback._phase_best_metric)'
+            f'    logging.info("Phase %d done — best_{metric_name}=%d gate_hit=%s", _ph_idx + 1, callback._phase_best_metric, callback._phase_gate_hit)'
         )
 
         # Replace single model.learn(...) call with the curriculum loop
@@ -4537,16 +4548,31 @@ class CodeGenerator:
         # Patch callback __init__: add _phase_best_metric tracker
         code = code.replace(
             'self._best_reward = float("-inf")',
-            'self._best_reward = float("-inf")\n        self._phase_best_metric = 0',
+            'self._best_reward = float("-inf")\n        self._phase_best_metric = 0\n'
+            '        self._phase_results = []\n'
+            '        self._phase_gate = None\n'
+            '        self._phase_gate_window = 50\n'
+            '        self._phase_gate_hit = False',
         )
 
         # Patch _on_step: insert per-phase metric tracking before the telemetry block
+        # Performance gate: a phase with advance_when[<metric>] ends early once the
+        # mean of the last gate_window episode results reaches the threshold. Returning
+        # False from _on_step makes SB3's learn() return, and the loop moves on.
         metric_tracking = (
             '        for _info, _done in zip(self.locals.get("infos", []), self.locals.get("dones", [])):\n'
             f'            if _done and "{metric_name}" in _info:\n'
             f'                _mv = int(_info["{metric_name}"])\n'
             '                if _mv > self._phase_best_metric:\n'
             '                    self._phase_best_metric = _mv\n'
+            f'                self._phase_results.append(float(_info["{metric_name}"]))\n'
+            '                if len(self._phase_results) > self._phase_gate_window:\n'
+            '                    del self._phase_results[:-self._phase_gate_window]\n'
+            '        _gate = getattr(self, "_phase_gate", None)\n'
+            '        if _gate is not None and len(self._phase_results) >= self._phase_gate_window:\n'
+            '            if sum(self._phase_results) / len(self._phase_results) >= _gate:\n'
+            '                self._phase_gate_hit = True\n'
+            '                return False\n'
         )
         code = re.sub(
             r'(    def _on_step\(self\) -> bool:\n)',

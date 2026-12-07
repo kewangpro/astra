@@ -33,12 +33,18 @@ def _rotate_face_cw(cube: np.ndarray, face: int) -> None:
 
 
 def _cycle4(cube: np.ndarray, a: list[int], b: list[int], c: list[int], d: list[int]) -> None:
-    """Cycle four triples of sticker indices a→b→c→d→a."""
+    """Cycle four triples of sticker indices so content flows a→d→c→b→a.
+
+    This is the direction the per-move comments in ``_apply_move`` describe
+    ("X ← Y" means X receives Y's stickers). It must match the face rotation
+    direction in ``_rotate_face_cw``; the opposite direction makes every move
+    a non-rigid permutation, not a cube turn.
+    """
     tmp = cube[a].copy()
-    cube[a] = cube[d]
-    cube[d] = cube[c]
-    cube[c] = cube[b]
-    cube[b] = tmp
+    cube[a] = cube[b]
+    cube[b] = cube[c]
+    cube[c] = cube[d]
+    cube[d] = tmp
 
 
 def _apply_move(cube: np.ndarray, action: int) -> None:
@@ -107,6 +113,37 @@ def solved_cube() -> np.ndarray:
     return np.array([c for c in range(6) for _ in range(9)], dtype=np.int32)
 
 
+# Cubie geometry: each corner is a triple of sticker indices, each edge a pair.
+# Derived from the move group (closed under all 12 turns, partitions the 48
+# non-center stickers) and pinned by tests/unit/test_rubiks_cube_env.py.
+_CORNER_CUBIES: tuple[tuple[int, int, int], ...] = (
+    (0, 29, 36), (2, 27, 47), (6, 18, 38), (8, 20, 45),
+    (9, 24, 44), (11, 26, 51), (15, 35, 42), (17, 33, 53),
+)
+_EDGE_CUBIES: tuple[tuple[int, int], ...] = (
+    (1, 28), (3, 37), (5, 46), (7, 19), (10, 25), (12, 43),
+    (14, 52), (16, 34), (21, 41), (23, 48), (30, 50), (32, 39),
+)
+SHAPING_MODES = ("sticker", "cubie")
+
+
+def cubie_mismatch(cube: np.ndarray) -> int:
+    """Number of corners plus edges not in their solved position and orientation.
+
+    Ranges 0..20. Zero iff the cube is solved (centers never move).
+    A single turn changes this by at most 8 (4 corners and 4 edges cycle).
+    """
+    target = solved_cube()
+    n = 0
+    for tri in _CORNER_CUBIES:
+        if any(cube[i] != target[i] for i in tri):
+            n += 1
+    for pair in _EDGE_CUBIES:
+        if any(cube[i] != target[i] for i in pair):
+            n += 1
+    return n
+
+
 class RubiksCubeEnv(gym.Env):
     """
     3×3 Rubik's Cube.
@@ -125,6 +162,7 @@ class RubiksCubeEnv(gym.Env):
         solve_bonus: float = 10.0,
         step_penalty: float = -0.1,
         distance_weight: float = 0.1,
+        shaping: str = "sticker",
         render_mode: Optional[str] = None,
         **kwargs,
     ):
@@ -134,6 +172,12 @@ class RubiksCubeEnv(gym.Env):
         self.solve_bonus = float(solve_bonus)
         self.step_penalty = float(step_penalty)
         self.distance_weight = float(distance_weight)
+        if shaping not in SHAPING_MODES:
+            raise ValueError(f"shaping must be one of {SHAPING_MODES}, got {shaping!r}")
+        # "sticker": count of mismatched stickers (0..54), the original default.
+        # "cubie": count of misplaced corners/edges (0..20); a smaller, more
+        # structured signal that changes by at most 8 per turn.
+        self.shaping = shaping
         self.render_mode = render_mode
 
         self.action_space = spaces.Discrete(12)
@@ -146,10 +190,44 @@ class RubiksCubeEnv(gym.Env):
         self._moves = 0
         self._scramble_applied = 0
 
+    def _distance(self, cube: np.ndarray) -> int:
+        """Distance to solved, per ``self.shaping`` (0 iff solved in both modes)."""
+        if self.shaping == "cubie":
+            return cubie_mismatch(cube)
+        return int(np.sum(cube != solved_cube()))
+
     def _heuristic(self) -> int:
-        """Sticker mismatch vs solved coloring."""
-        target = solved_cube()
-        return int(np.sum(self._cube != target))
+        return self._distance(self._cube)
+
+    def lookahead_action(self, depth: int = 1) -> int:
+        """Greedy search over the next ``depth`` (1 or 2) turns on a copy of the cube.
+
+        Scores each candidate line by ``_distance`` of the resulting state and
+        returns the first turn of the best line. Ties go to the lowest action
+        index. The live cube is never modified.
+
+        This reads the simulator state, so it is a search, not the policy. Use
+        it only where the metric is meant to measure search (see the recipe's
+        ``eval_lookahead`` key).
+        """
+        if depth not in (1, 2):
+            raise ValueError(f"lookahead depth must be 1 or 2, got {depth}")
+        best_action, best_score = 0, None
+        for a in range(12):
+            c = self._cube.copy()
+            _apply_move(c, a)
+            if depth == 1:
+                score = self._distance(c)
+            else:
+                score = min(self._two_ply(c, b) for b in range(12))
+            if best_score is None or score < best_score:
+                best_action, best_score = a, score
+        return best_action
+
+    def _two_ply(self, cube: np.ndarray, b: int) -> int:
+        c = cube.copy()
+        _apply_move(c, b)
+        return self._distance(c)
 
     def _is_solved(self) -> bool:
         return self._heuristic() == 0

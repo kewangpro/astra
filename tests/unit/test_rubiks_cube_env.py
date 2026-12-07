@@ -186,3 +186,165 @@ def test_astragym_make_rubiks():
     assert obs.shape == (54,)
     assert "heuristic" in info
     gym_wrap.raw_env.close()
+
+
+# ---------------------------------------------------------------------------
+# Cube geometry invariants. These pin the engine to the real 3x3 move group.
+# Before the _cycle4 direction fix, side strips rotated opposite to the face
+# turn, so the 12 "moves" were not cube turns (R U R' U' did not return to
+# solved; R U had order 4 instead of 105).
+# ---------------------------------------------------------------------------
+
+def _perm(seq):
+    arr = np.arange(54)
+    for a in seq:
+        _apply_move(arr, a)
+    return arr
+
+
+def _order(p):
+    cur, k = p.copy(), 1
+    ident = np.arange(54)
+    while not np.array_equal(cur, ident):
+        cur = p[cur]
+        k += 1
+        assert k <= 200, "order search did not terminate"
+    return k
+
+
+_U, _R, _RI, _UI = 0, 6, 7, 1
+
+
+def test_cube_group_orders_match_real_cube():
+    assert _order(_perm([_R, _U])) == 105
+    assert _order(_perm([_R, _UI])) == 63
+    assert _order(_perm([_R, _U, _RI, _UI])) == 6  # sexy-move commutator
+
+
+def test_every_turn_has_order_four():
+    for a in range(12):
+        assert _order(_perm([a])) == 4
+
+
+def test_cubies_partition_non_center_stickers():
+    from envs.rubiks_cube_env import _CORNER_CUBIES, _EDGE_CUBIES
+
+    stickers = [i for tri in _CORNER_CUBIES for i in tri]
+    stickers += [i for pair in _EDGE_CUBIES for i in pair]
+    assert len(stickers) == 48 and len(set(stickers)) == 48
+    centers = {4, 13, 22, 31, 40, 49}
+    assert set(stickers).isdisjoint(centers)
+
+
+def test_cubies_are_closed_under_every_turn():
+    from envs.rubiks_cube_env import _CORNER_CUBIES, _EDGE_CUBIES
+
+    corners = {frozenset(t) for t in _CORNER_CUBIES}
+    edges = {frozenset(p) for p in _EDGE_CUBIES}
+    for a in range(12):
+        f = np.empty(54, dtype=int)
+        arr = np.arange(54)
+        _apply_move(arr, a)
+        f[arr] = np.arange(54)  # f[source] = destination
+        for tri in corners:
+            assert frozenset(f[s] for s in tri) in corners
+        for pair in edges:
+            assert frozenset(f[s] for s in pair) in edges
+
+
+def test_cubie_shaping_zero_iff_solved_on_random_walks():
+    from envs.rubiks_cube_env import cubie_mismatch
+
+    rng = np.random.default_rng(0)
+    for _ in range(200):
+        c = solved_cube()
+        n = int(rng.integers(0, 12))
+        for _m in range(n):
+            _apply_move(c, int(rng.integers(12)))
+        solved = np.array_equal(c, solved_cube())
+        assert (cubie_mismatch(c) == 0) == solved
+
+
+def test_cubie_shaping_changes_at_most_eight_per_turn():
+    from envs.rubiks_cube_env import cubie_mismatch
+
+    rng = np.random.default_rng(1)
+    c = solved_cube()
+    for _ in range(300):
+        before = cubie_mismatch(c)
+        _apply_move(c, int(rng.integers(12)))
+        assert abs(cubie_mismatch(c) - before) <= 8
+
+
+def test_cubie_mode_solve_reward_and_terminal():
+    e = RubiksCubeEnv(scramble_moves=0, max_steps=50, shaping="cubie")
+    e.reset(seed=0)
+    e._cube = solved_cube()
+    _apply_move(e._cube, 0)
+    _, reward, terminated, _, info = e.step(1)  # U then U' -> solved
+    assert terminated and info["solved"] == 1
+    assert info["heuristic"] == 0
+    assert reward > e.solve_bonus - 1.0
+
+
+def test_sticker_shaping_is_default_and_unchanged():
+    e = RubiksCubeEnv(scramble_moves=0, max_steps=50)
+    assert e.shaping == "sticker"
+    e.reset(seed=0)
+    _apply_move(e._cube, 0)
+    assert e._heuristic() == int(np.sum(e._cube != solved_cube()))
+
+
+def test_invalid_shaping_rejected():
+    import pytest
+
+    with pytest.raises(ValueError):
+        RubiksCubeEnv(shaping="bogus")
+
+
+def test_clamp_env_kwargs_keeps_valid_shaping_only():
+    from backend.loop.state_machine import LoopStateMachine
+
+    clamp = LoopStateMachine._clamp_env_kwargs
+    kept = clamp({"shaping": "cubie", "scramble_moves": 9}, "RubiksCube-v0")
+    assert kept == {"shaping": "cubie"}  # scramble_moves stays owned by the recipe
+    assert clamp({"shaping": "bogus"}, "RubiksCube-v0") == {}
+
+
+def test_depth1_lookahead_undoes_any_single_turn_scramble():
+    # The inverse turn is the only move that reaches distance 0, so depth 1 must pick it.
+    for shaping in ("sticker", "cubie"):
+        for a in range(12):
+            e = RubiksCubeEnv(scramble_moves=0, max_steps=50, shaping=shaping)
+            e.reset(seed=0)
+            _apply_move(e._cube, a)
+            assert e.lookahead_action(1) == (a ^ 1), (shaping, a)
+
+
+def test_depth2_lookahead_returns_valid_turn():
+    # Depth 2 is greedy on the best 2-turn line, so it has no undo guarantee
+    # (no 2-turn word equals a single turn). Only the contract is checked here.
+    e = RubiksCubeEnv(scramble_moves=0, max_steps=50, shaping="cubie")
+    e.reset(seed=0)
+    for a in range(12):
+        _apply_move(e._cube, a)
+        act = e.lookahead_action(2)
+        assert 0 <= act < 12
+
+
+def test_lookahead_does_not_mutate_cube_and_is_deterministic():
+    e = RubiksCubeEnv(scramble_moves=0, max_steps=50, shaping="cubie")
+    e.reset(seed=3)
+    _apply_move(e._cube, 4)
+    before = e._cube.copy()
+    first = e.lookahead_action(2)
+    assert np.array_equal(e._cube, before)
+    assert e.lookahead_action(2) == first
+
+
+def test_lookahead_rejects_bad_depth():
+    import pytest
+
+    e = RubiksCubeEnv(scramble_moves=0, max_steps=50)
+    with pytest.raises(ValueError):
+        e.lookahead_action(3)

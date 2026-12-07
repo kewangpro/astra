@@ -176,26 +176,7 @@ make ports  # show port status for all services
 
 ASTRA's architecture and capabilities are structured into thirteen thematic epochs (~10–18 phases each; Epochs 7 and 9–13 are shorter architecture milestones). Phase numbers stay chronological; epoch membership is thematic — see [IMPLEMENT.md](docs/IMPLEMENT.md).
 
-| Epoch | Scope & Strategic Capabilities | Key Components | Status |
-|---|---|---|---|
-| **Epoch 1: Autonomous Execution Engine** (1–16, 132) | Plan-critique-implement-train-eval loop, GAN critique, self-healing codegen, escalating pivots, vector memory. | `LoopStateMachine`, `LeadAgent`, `CriticAgent`, `CodeGenerator`, `PivotEngine`, `MLXWorkerProvider` | ✅ Complete |
-| **Epoch 2: RL & Lookahead** (17–24, 31–32) | Snake/Tetris Gym envs, lookahead DQN/PPO/A2C, flood-fill features, curriculum. | `SnakeEnv`, `TetrisEnv`, lookahead trainers | ✅ Complete |
-| **Epoch 3: Post-Training Foundation** (25–41) | SSH Mini sandboxes, DPO/GRPO, Nodes HUD, checkpoint chaining, convergence/ceiling guards. | `SSHSandbox`, DPO/GRPO trainers, Nodes panel | ✅ Complete |
-| **Epoch 4: Distill / RFT / Prompt & Mission Product** (42–50, 67–73, 75–77, 82) | Distill, RFT, prompt workers; Kanban/completed archive; eval & loop harden. | distill/rft/prompt recipes, Command Center | ✅ Complete |
-| **Epoch 5: Arcade Suite & Live Play** (51–54, 65, 74, 79, 81, 83–85, 131) | MinAtar suite, Grid Pac-Man, 2048, Rubik's Cube; play on `/models/{id}`; policy auditor. | MinAtar envs, `RubiksCubeEnv`, `MinAtarPlayer`, `RubiksPlayer`, `PolicyAuditor` | ✅ Complete |
-| **Epoch 6: Registry, Multi-Stage FT & STaR** (55–63, 66, 78, 80, 86) | Model registry & tournaments; SFT→DPO→GRPO conductor; STaR; recipe lineage. | `ModelRegistry`, conductor pipeline, `star_train.py` | ✅ Complete |
-| **Epoch 7: AgentGym & Agentic RL** (64, 98–100) | MultiTurnAgentGym PPO env; AgentGym harden; Agent GRPO (`agrpo`) + e2e stubs. | `AgentToolGym`, `agent_grpo_train.py`, `agrpo` | ✅ Complete |
-| **Epoch 8: OPD, Focused RFT & Calibrated Decisions** (87–97) | OPD; focused RFT lineage; RLCD; decision foundation → product `c7b78`. | `opd_train.py`, `rlcd_train.py`, decision recipes | ✅ Complete |
-| **Epoch 9: AstraGym + AstraRL** (101–113) | Gym×RL split; MLX facade + DAPO-lite; GRPO runtime extracted into AstraRL; products as reward-plugin use cases. | `astragym/`, `astrarl/`, `MLXLearnerFacade` | ✅ Complete |
-| **Epoch 10: AstraTune** (114–122, 124–125) | Offline LM platform sibling; shared LoRA I/O; canned facades; pip-only Mini; `astra_plugin`; product-neutral recipe packs; GRPO smoke + HUD dual-metric accuracy; flywheel event-stream narrative. | `astratune/`, `astra_plugin/`, `recipe_paths` | ✅ Complete |
-| **Epoch 11: Complete flywheel** (123) | AstraData + AstraEval; suite gate + FailSlice → focus_cases; tournament seeds owned by Eval. | `astradata/`, `astraeval/` | ✅ Complete |
-| **Epoch 12: LoRA Champion UX** (129) | Mini prompt infer on `/models/{id}`; LM tournament arenas (`routing` / `nlp`); operator logging. | `lora_infer.py`, `LoraInferPanel` | ✅ Complete |
-| **Epoch 13: AstraPreTrain** (130) | Continued pre-training. CPT (`mlx_cpt`, `eval_loss`) and RPT (`mlx_rpt`, reward rate). Smokes `cpt_smoke_v1` and `rpt_smoke_v1`. | `astrapretrain/` | ✅ Complete |
-
 > Full phase-by-phase implementation logs and technical changelogs are maintained in [IMPLEMENT.md](docs/IMPLEMENT.md).
-
-
-
 
 ## Hardware Target
 

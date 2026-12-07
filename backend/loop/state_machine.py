@@ -2774,7 +2774,7 @@ class LoopStateMachine:
             "Game2048-v0": {"max_steps", "merge_multiplier", "empty_tile_bonus", "corner_bonus"},
             # scramble_moves is the eval difficulty (goal eval reads env_kwargs),
             # so pivots may not lower it; the recipe and curriculum own depth.
-            "RubiksCube-v0": {"max_steps", "solve_bonus", "step_penalty", "distance_weight"},
+            "RubiksCube-v0": {"max_steps", "solve_bonus", "step_penalty", "distance_weight", "shaping"},
             "MinAtar-Breakout-v0": {"max_steps", "brick_reward", "paddle_hit_reward", "death_penalty"},
             "MinAtar-v0": {"max_steps", "brick_reward", "paddle_hit_reward", "death_penalty"},
             "MinAtar-SpaceInvaders-v0": {"max_steps", "alien_kill_reward", "wave_clear_bonus", "death_penalty"},
@@ -2810,6 +2810,8 @@ class LoopStateMachine:
         out = {k: v for k, v in env_kwargs.items() if allowed is None or k in allowed}
         if "distance_weight" in out:
             out["distance_weight"] = max(0.1, float(out["distance_weight"]))
+        if "shaping" in out and out["shaping"] not in ("sticker", "cubie"):
+            out.pop("shaping")  # unknown mode would make the env constructor raise
         for k, (lo, hi) in _RANGES.items():
             if k in out:
                 try:
@@ -3333,9 +3335,12 @@ class LoopStateMachine:
 
             _cfg_path = os.path.join(checkpoint_dir, "train_config.json")
             _env_kwargs: dict = {}
+            _eval_lookahead = 0
             if os.path.isfile(_cfg_path):
                 with open(_cfg_path) as _f:
-                    _env_kwargs = _json.load(_f).get("env_kwargs") or {}
+                    _cfg = _json.load(_f)
+                _env_kwargs = _cfg.get("env_kwargs") or {}
+                _eval_lookahead = int(_cfg.get("eval_lookahead") or 0)
 
             # Actor-critic path: use get_next_states() greedy eval
             if checkpoint_path.endswith(".pth"):
@@ -3379,18 +3384,36 @@ class LoopStateMachine:
             env = gym.make(env_id, **_env_kwargs)
             model = algo_cls.load(checkpoint_path, env=env)
 
-            values = []
-            for _ in range(eval_episodes):
-                obs, _ = env.reset()
-                done = False
-                ep_val = 0.0
-                while not done:
-                    action, _ = model.predict(obs, deterministic=True)
-                    obs, _, terminated, truncated, info = env.step(action)
-                    done = terminated or truncated
-                    if done:
-                        ep_val = float(info.get(metric_name, 0))
-                values.append(ep_val)
+            def _rollouts(use_lookahead: bool) -> list:
+                out = []
+                for _ in range(eval_episodes):
+                    obs, _ = env.reset()
+                    done = False
+                    ep_val = 0.0
+                    while not done:
+                        if use_lookahead:
+                            action = env.unwrapped.lookahead_action(_eval_lookahead)
+                        else:
+                            action, _ = model.predict(obs, deterministic=True)
+                        obs, _, terminated, truncated, info = env.step(action)
+                        done = terminated or truncated
+                        if done:
+                            ep_val = float(info.get(metric_name, 0))
+                    out.append(ep_val)
+                return out
+
+            # Recipes with eval_lookahead score the search (1- or 2-ply greedy over
+            # the simulator). Log the policy-only rate beside it so the two stay separate.
+            use_lookahead = _eval_lookahead in (1, 2) and hasattr(env.unwrapped, "lookahead_action")
+            values = _rollouts(use_lookahead)
+            if use_lookahead:
+                policy_values = _rollouts(False)
+                logger.info(
+                    "LoopStateMachine: goal eval mission=%s %s lookahead(depth=%d)=%.3f policy_only=%.3f",
+                    mission_id, metric_name, _eval_lookahead,
+                    float(np.mean(values)) if values else 0.0,
+                    float(np.mean(policy_values)) if policy_values else 0.0,
+                )
 
             env.close()
             if metric_name in ("task_success", "pass_rate", "success_rate", "solve_rate"):

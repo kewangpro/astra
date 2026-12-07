@@ -1,0 +1,71 @@
+name: rubiks_ppo_gated_v1
+version: "1.0.0"
+created_at: "2026-12-05"
+task_type: rl
+gym_id: gymnasium:RubiksCube-v0
+learner_id: sb3_ppo
+domain: RubiksCube
+env_id: RubiksCube-v0
+algorithm: PPO
+description: >
+  Stage-1 PPO for RubiksCube-v0 (performance-gated curriculum + cubie shaping).
+  The 3- and 5-move phases advance as soon as the rolling solve_rate over the
+  last 50 training episodes reaches 0.6, capped by their timestep budgets. The
+  final 7-move phase runs to its cap. Shaping counts misplaced corners and edges
+  (shaping: cubie, 0..20) instead of mismatched stickers (0..54), so
+  distance_weight is raised to 0.25 to keep per-turn shaping comparable.
+  Goal-metric eval uses the base env_kwargs (scramble_moves 7), so solve_rate
+  measures 7-move scrambles with the policy only (no eval_lookahead).
+
+target_metric:
+  solve_rate: 0.5
+
+metric_ceiling:
+  solve_rate: 1.0
+
+hyperparameters:
+  learning_rate: 0.0003
+  lr_schedule: linear
+  gamma: 0.99
+  gae_lambda: 0.95
+  n_steps: 2048
+  batch_size: 64
+  n_epochs: 10
+  clip_range: 0.2
+  ent_coef: 0.02
+  vf_coef: 0.5
+  max_grad_norm: 0.5
+  policy_kwargs:
+    net_arch: [256, 256]
+  total_timesteps: 1000000
+  telemetry_interval: 2048
+  eval_episodes: 20
+
+reward_shaping:
+  solve_bonus: 10.0
+  step_penalty: -0.1
+  distance_weight: 0.25
+  shaping: cubie
+
+env_kwargs:
+  scramble_moves: 7
+  max_steps: 100
+  solve_bonus: 10.0
+  step_penalty: -0.1
+  distance_weight: 0.25
+  shaping: cubie
+
+curriculum:
+  phases:
+    - scramble_moves: 3
+      timesteps: 200000
+      advance_when:
+        solve_rate: 0.6
+      gate_window: 50
+    - scramble_moves: 5
+      timesteps: 300000
+      advance_when:
+        solve_rate: 0.6
+      gate_window: 50
+    - scramble_moves: 7
+      timesteps: 500000

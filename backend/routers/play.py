@@ -244,8 +244,12 @@ def _snake_viewer_grid(base_env) -> list:
     return grid
 
 
-def _run_episode(model, env) -> tuple[list[dict], float]:
-    """Run one episode synchronously; return list of frame dicts and total reward."""
+def _run_episode(model, env, lookahead: int = 0) -> tuple[list[dict], float]:
+    """Run one episode synchronously; return list of frame dicts and total reward.
+
+    lookahead > 0 (RubiksCube recipes with eval_lookahead) picks each turn with the
+    env's greedy search instead of the policy. The policy still drives training.
+    """
     import torch
     import numpy as np
     obs, _ = env.reset()
@@ -327,7 +331,10 @@ def _run_episode(model, env) -> tuple[list[dict], float]:
         except Exception:
             pass
 
-        action, _ = model.predict(obs, deterministic=True)
+        if lookahead and is_rubiks and hasattr(base_env, "lookahead_action"):
+            action = int(base_env.lookahead_action(lookahead))
+        else:
+            action, _ = model.predict(obs, deterministic=True)
         act_arr = np.asarray(action)
         act_int = int(act_arr.flat[0]) if act_arr.size > 0 else 0
 
@@ -491,7 +498,7 @@ async def _stream_play(
                 model = torch.load(ckpt_path, weights_only=False)
                 model.eval()
                 logger.info("play_ws: loaded ActorCritic PyTorch model for %s env=%s", log_id, resolved_env_id)
-                return model, env, True  # True = is_actor_critic
+                return model, env, True, 0  # True = is_actor_critic; no lookahead
 
             # Try the detected algorithm first; if it fails with a policy mismatch,
             # fall back through all known algorithms so stale algo files don't hard-crash.
@@ -511,14 +518,18 @@ async def _stream_play(
                         "play_ws: loaded %s model for %s env=%s env_kwargs=%s",
                         algo_name, log_id, resolved_env_id, env_kwargs,
                     )
-                    return model, env, False
+                    return model, env, False, int(cfg.get("eval_lookahead") or 0)
                 except Exception as exc:
                     last_exc = exc
                     continue
             raise RuntimeError(f"Could not load checkpoint with any known algorithm: {last_exc}")
 
-        model, env, is_ac = await loop.run_in_executor(_EXECUTOR, _load)
-        episode_fn = _run_episode_actor_critic if is_ac else _run_episode
+        model, env, is_ac, eval_lookahead = await loop.run_in_executor(_EXECUTOR, _load)
+        import functools
+        episode_fn = (
+            _run_episode_actor_critic if is_ac
+            else functools.partial(_run_episode, lookahead=eval_lookahead)
+        )
 
         frame_delay = 1.0 / max(1, min(fps, 30))
         episode = 0
