@@ -3307,6 +3307,40 @@ class LoopStateMachine:
         algorithm = canonicalize_algorithm(plan.get("algorithm", "PPO")) or "PPO"
         checkpoint_dir = os.path.join(settings.data_path, "missions", mission_id, "checkpoints")
 
+        # Stage-2 search eval: a recipe-written value net (value_net.pt) plus
+        # eval_search: beam in train_config.json scores beam-search solve rate
+        # at the base scramble depth. The search reads the simulator state, so
+        # this measures search + learned value, not the policy.
+        _vn_path = os.path.join(checkpoint_dir, "value_net.pt")
+        _tc_path = os.path.join(checkpoint_dir, "train_config.json")
+        if os.path.isfile(_vn_path) and os.path.isfile(_tc_path):
+            try:
+                import json as _json
+                import torch
+                with open(_tc_path) as _f:
+                    _tc = _json.load(_f)
+                if _tc.get("eval_search") == "beam" and metric_name == "solve_rate":
+                    project_root = os.path.abspath(os.path.join(settings.data_path, ".."))
+                    if project_root not in sys.path:
+                        sys.path.insert(0, project_root)
+                    from envs.rubiks_search import beam_solve_rate, make_value_net
+                    _net = make_value_net()
+                    _net.load_state_dict(torch.load(_vn_path, map_location="cpu"))
+                    _net.eval()
+                    _depth = int((_tc.get("env_kwargs") or {}).get("scramble_moves", 7))
+                    _rate = beam_solve_rate(
+                        _net, _depth,
+                        episodes=int(plan.get("hyperparameters", {}).get("eval_episodes", 20)),
+                        beam_width=int(_tc.get("beam_width", 256)),
+                        max_steps=int(_tc.get("beam_max_steps", 12)),
+                    )
+                    logger.info("LoopStateMachine: beam goal eval mission=%s depth=%d solve_rate=%.3f",
+                                mission_id, _depth, _rate)
+                    return float(_rate)
+            except Exception as exc:
+                logger.warning("LoopStateMachine: beam goal eval error: %s", exc)
+                return None
+
         # Prefer actor_critic .pth; fall back to SB3 .zip
         ckpt_pth = os.path.join(checkpoint_dir, "best_model.pth")
         ckpt_zip = os.path.join(checkpoint_dir, "best_model.zip")
