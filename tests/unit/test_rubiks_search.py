@@ -145,6 +145,7 @@ def test_codegen_autodidactic_writes_script_and_beam_config(tmp_path, monkeypatc
     code = open(path).read()
     compile(code, path, "exec")
     assert "trainer_type.txt" in code and "value_net.pt" in code
+    assert '_post("loss"' in code and "value_mse" not in code
     assert "_CURRICULUM_PHASES" not in code
     assert "__PROJECT_ROOT__" not in code and "__TELEMETRY_URL__" not in code
 
@@ -175,3 +176,37 @@ def test_non_autodidactic_train_config_has_no_beam_keys(tmp_path, monkeypatch):
         _run_gen(CodeGenerator(provider).generate_training_script("t-ppo", plan))
     cfg = json.loads((tmp_path / "missions" / "t-ppo" / "checkpoints" / "train_config.json").read_text())
     assert "eval_search" not in cfg and "beam_width" not in cfg
+
+
+def test_benchmark_routes_autodidactic_to_beam_solve_rate(tmp_path):
+    """Benchmark _rollout scores a value-net checkpoint by beam solve rate, not SB3."""
+    import json
+
+    import torch
+
+    from backend.evaluator.benchmark import _is_autodidactic, _rollout
+    from envs.rubiks_search import make_value_net
+
+    ckpt = tmp_path / "checkpoints"
+    ckpt.mkdir()
+    (ckpt / "trainer_type.txt").write_text("autodidactic_value")
+    torch.save(make_value_net().state_dict(), ckpt / "value_net.pt")
+    (ckpt / "best_model.pth").write_bytes(b"")  # placeholder; must not be loaded
+    (ckpt / "train_config.json").write_text(json.dumps({
+        "env_kwargs": {"scramble_moves": 1}, "beam_width": 16, "beam_max_steps": 4,
+    }))
+    path = str(ckpt / "best_model.pth")
+    assert _is_autodidactic(path)
+    # One-turn scrambles are always solved: the first beam expansion finds the solution.
+    rate, info = _rollout(path, "RubiksCube-v0", n_episodes=5)
+    assert rate == 1.0
+    assert info["solve_rate"] == 1.0 and info["scramble_moves"] == 1.0
+
+
+def test_autodidactic_checkpoint_is_not_actor_critic(tmp_path):
+    from backend.evaluator.benchmark import _is_actor_critic, _is_autodidactic
+
+    (tmp_path / "trainer_type.txt").write_text("autodidactic_value")
+    path = str(tmp_path / "best_model.pth")
+    assert _is_autodidactic(path)
+    assert not _is_actor_critic(path)

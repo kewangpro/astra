@@ -71,6 +71,77 @@ def _tournament_env_kwargs(
 
 
 _LOOKAHEAD_TRAINER_TYPES = {"actor_critic", "lookahead_dqn", "lookahead_ppo", "lookahead_a2c"}
+_AUTODIDACTIC_TRAINER_TYPE = "autodidactic_value"
+
+
+def _is_autodidactic(checkpoint_path: str) -> bool:
+    """True for a stage-2 value-net checkpoint (trainer_type.txt == autodidactic_value).
+
+    These are played by beam search over value_net.pt, not by a policy, so they
+    must not go through SB3 or the actor-critic loader.
+    """
+    tt_path = os.path.join(os.path.dirname(checkpoint_path), "trainer_type.txt")
+    return os.path.exists(tt_path) and open(tt_path).read().strip() == _AUTODIDACTIC_TRAINER_TYPE
+
+
+def _autodidactic_cfg(ckpt_dir: str) -> dict:
+    import json
+
+    path = os.path.join(ckpt_dir, "train_config.json")
+    if not os.path.exists(path):
+        return {}
+    with open(path) as f:
+        return json.load(f)
+
+
+def _load_autodidactic_player(checkpoint_path: str):
+    """BeamPlayer over value_net.pt, or None if the net file is missing."""
+    import torch
+
+    if _PROJECT_ROOT not in sys.path:
+        sys.path.insert(0, _PROJECT_ROOT)
+    from envs.rubiks_search import BeamPlayer, make_value_net
+
+    ckpt_dir = os.path.dirname(checkpoint_path)
+    vn_path = os.path.join(ckpt_dir, "value_net.pt")
+    if not os.path.exists(vn_path):
+        return None
+    net = make_value_net()
+    net.load_state_dict(torch.load(vn_path, map_location="cpu"))
+    net.eval()
+    cfg = _autodidactic_cfg(ckpt_dir)
+    return BeamPlayer.from_net(
+        net,
+        beam_width=int(cfg.get("beam_width", 256)),
+        max_steps=int(cfg.get("beam_max_steps", 12)),
+    )
+
+
+def _rollout_autodidactic(checkpoint_path: str, n_episodes: int = 10, env_kwargs: Optional[dict] = None) -> tuple[float, dict]:
+    """Beam-search solve rate for a stage-2 value net, at the checkpoint's scramble depth.
+
+    The trainer has no reward signal, so the first element is the solve rate
+    (not a mean reward). Info carries the same value as "solve_rate".
+    """
+    import torch
+
+    if _PROJECT_ROOT not in sys.path:
+        sys.path.insert(0, _PROJECT_ROOT)
+    from envs.rubiks_search import beam_solve_rate, make_value_net
+
+    ckpt_dir = os.path.dirname(checkpoint_path)
+    cfg = _autodidactic_cfg(ckpt_dir)
+    kw = env_kwargs if env_kwargs is not None else (cfg.get("env_kwargs") or {})
+    depth = int(kw.get("scramble_moves", 7))
+    net = make_value_net()
+    net.load_state_dict(torch.load(os.path.join(ckpt_dir, "value_net.pt"), map_location="cpu"))
+    net.eval()
+    rate = beam_solve_rate(
+        net, depth, episodes=max(1, int(n_episodes)),
+        beam_width=int(cfg.get("beam_width", 256)),
+        max_steps=int(cfg.get("beam_max_steps", 12)),
+    )
+    return float(rate), {"solve_rate": float(rate), "scramble_moves": float(depth)}
 
 
 def _is_actor_critic(checkpoint_path: str) -> bool:
@@ -159,6 +230,9 @@ def _rollout(checkpoint_path: str, env_id: str, n_episodes: int = 10, env_kwargs
     """
     if env_kwargs is None:
         env_kwargs = _load_env_kwargs(checkpoint_path)
+
+    if _is_autodidactic(checkpoint_path):
+        return _rollout_autodidactic(checkpoint_path, n_episodes, env_kwargs=env_kwargs)
 
     if _is_actor_critic(checkpoint_path):
         pth = checkpoint_path.replace(".zip", ".pth")
@@ -585,6 +659,7 @@ def run_tournament_match(
         # Register custom environments
         from envs.register import register_for_env_id
         register_for_env_id(env_id)
+        from envs.rubiks_search import BeamPlayer
 
         overlay = dict(env_kwargs) if env_kwargs else {}
 
@@ -598,7 +673,11 @@ def run_tournament_match(
                     path = pth_cand
 
             m_obj = None
-            if path.endswith(".pth"):
+            if _is_autodidactic(path):
+                m_obj = _load_autodidactic_player(path)
+                if m_obj is None:
+                    logger.warning("Tournament: no value_net.pt beside %s; entry skipped", path)
+            elif path.endswith(".pth"):
                 import torch
                 from envs.actor_critic_net import ActorCriticNet, Game2048ValueNet
                 sys.modules["__main__"].ActorCriticNet = ActorCriticNet
@@ -643,11 +722,15 @@ def run_tournament_match(
                 env = gym.make(env_id, **m["env_kwargs"])
                 base_env = env.unwrapped
                 obs, _ = env.reset(seed=seed)
+                if isinstance(m["model"], BeamPlayer):
+                    m["model"].reset()
                 done, truncated = False, False
                 ep_score = 0.0
                 ep_reward = 0.0
                 while not done and not truncated:
-                    if m["is_ac"]:
+                    if isinstance(m["model"], BeamPlayer):
+                        action = int(m["model"].next_action(base_env._cube))
+                    elif m["is_ac"]:
                         import torch
                         next_states = base_env.get_next_states() if hasattr(base_env, "get_next_states") else None
                         if next_states:
@@ -668,7 +751,10 @@ def run_tournament_match(
                     obs, r, done, truncated, info = env.step(action)
                     ep_reward += float(r)
                     if done or truncated:
-                        if hasattr(base_env, "_lines_cleared_episode"):
+                        if isinstance(m["model"], BeamPlayer):
+                            from envs.rubiks_cube_env import solved_cube
+                            ep_score = float(np.array_equal(base_env._cube, solved_cube()))
+                        elif hasattr(base_env, "_lines_cleared_episode"):
                             ep_score = float(base_env._lines_cleared_episode)
                         elif hasattr(base_env, "_food_eaten"):
                             ep_score = float(base_env._food_eaten)

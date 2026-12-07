@@ -311,7 +311,8 @@ def _log(msg):
     print(msg, flush=True)
     m = re.search(r"epoch (\\d+)/\\d+ mse=([0-9.]+)", msg)
     if m:
-        _post("value_mse", m.group(2), m.group(1))
+        # "loss" is the name MetricChart treats as the training signal.
+        _post("loss", m.group(2), m.group(1))
 
 
 model = train_value_net(
