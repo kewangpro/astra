@@ -42,7 +42,7 @@ Not every recipe uses every field.
 ## 2. How a recipe is chosen and applied
 
 ```mermaid
-flowchart TD
+flowchart LR
     A["Mission plan<br/>env_id, algorithm, recipe?"] --> B{"plan.recipe set and<br/>env_id + algorithm match?"}
     B -- yes --> R["Use that recipe"]
     B -- no --> C["_ENV_RECIPE lookup<br/>env/algorithm → algorithm → env_id"]
@@ -120,7 +120,8 @@ Only auto-crystallized records can be deleted from the library. Hand-written YAM
 
 ## 4. The recipes
 
-27 platform recipes in five families.
+27 platform recipes in five families. [§4.0](#40-environment-reference-rl-games) documents the action space,
+observation, reward, and episode rules of every RL environment they train on.
 
 | Family | Recipes |
 |--------|---------|
@@ -129,6 +130,243 @@ Only auto-crystallized records can be deleted from the library. Hand-written YAM
 | [Rubik's Cube](#43-rubiks-cube) | `rubiks_dqn_v1`, `rubiks_ppo_v1`, `rubiks_ppo_deep_v1`, `rubiks_ppo_gated_v1`, `rubiks_autodidactic_v1` |
 | [Agentic](#44-agentic) | `agent_gym_ppo_v1`, `agent_gym_agrpo_v1`, `agent_gym_agrpo_smoke_v1` |
 | [Language-model, pretraining, retrieval](#45-language-model-pretraining-recommender) | `mlx_lora_v1`, `sft_llama_lora_v1`, `reasoning_star_v1`, `reasoning_star_smoke_v1`, `cpt_smoke_v1`, `rpt_smoke_v1`, `hstu_ml1m_v1` |
+
+### 4.0 Environment reference (RL games)
+
+The RL recipes below train against the environments in `envs/`. This section lists each environment's action space,
+observation, reward terms, episode end, and the settings a recipe overrides. Read it together with the recipe
+tables, which only list the *overrides*. Values are the constructor defaults in `envs/*.py`.
+
+**Settings precedence for an environment:** the constructor default is used unless the recipe's `env_kwargs` /
+`reward_shaping` set it, and a mission plan's `env_kwargs` win over the recipe (§2). Curriculum phases then change
+per-phase keys such as `grid_h` / `grid_w` or `scramble_moves` as training advances. The goal metric is read from the
+`info` dict the environment returns.
+
+#### At a glance
+
+| Environment | Action space | Observation | Episode ends | Goal metric (`info` key) | `max_steps`: env default → recipe |
+|-------------|--------------|-------------|--------------|--------------------------|-----------------------------------|
+| `Snake-v0` | `Discrete(4)`: UP, RIGHT, DOWN, LEFT. A 180° reversal is ignored | `features`: `Box(28)` in [−1, 1]. `grid`: flattened H×W (empty 0, body 0.5, head 1, food −1) | Wall or self collision (terminated); `max_steps` (truncated) | `food_eaten` | 500 → 2000 |
+| `Tetris-v0` | `Discrete(40)` = rotation (0–3) × 10 + column. One step places one piece. Rotation and column are clamped to what the piece allows | `Box(18)`: 4 board features + one-hot current piece (7) + one-hot next piece (7). The actor-critic critic uses only the 4 board features | No valid placement (terminated); `max_steps` pieces (truncated) | `lines_cleared` | 1000 → 1000 |
+| `Game2048-v0` | `Discrete(4)`: UP, DOWN, LEFT, RIGHT | `Box(16)`: tile value → log₂(v) / 16, empty = 0 | No legal moves, or 10 consecutive invalid moves (terminated); `max_steps` (truncated) | `score` (also `max_tile`) | 2000 → 2000 (DQN recipe) |
+| `MinAtar-Breakout-v0` | `Discrete(3)`: NOOP, LEFT, RIGHT | `Box(400)`: 4 × 10×10 planes: paddle, ball, bricks, ball direction | Ball missed (terminated); `max_steps` (truncated) | `score` | 1500 → 1500 |
+| `MinAtar-Asterix-v0` | `Discrete(6)`: NOOP, LEFT, UP, RIGHT, DOWN, FIRE (FIRE unused) | `Box(400)`: player, enemy, trail, gold planes | Enemy contact (terminated); `max_steps` (truncated) | `score` | 1000 → not overridden |
+| `MinAtar-Asteroids-v0` | `Discrete(5)`: NOOP, TURN_LEFT, TURN_RIGHT, THRUST, FIRE | `Box(400)`: ship, heading, asteroids, projectiles planes | Ship destroyed (terminated); `max_steps` (truncated) | `score` | 1500 → not overridden |
+| `MinAtar-Freeway-v0` | `Discrete(3)`: NOOP, UP, DOWN | `Box(400)`: player, cars moving left, cars moving right, lane speeds and safe zones | `max_steps` only (collisions end the episode only if `terminate_on_collision`, default false) | `score` | 1500 → not overridden |
+| `MinAtar-Seaquest-v0` | `Discrete(6)`: NOOP, LEFT, RIGHT, UP, DOWN, FIRE | `Box(400)`: submarine, enemies, divers (plus held-diver gauge), torpedoes (plus oxygen gauge) | Enemy or torpedo hit, oxygen exhausted, or surfacing with no divers (terminated); `max_steps` (truncated) | `score` | 1500 → not overridden |
+| `MinAtar-SpaceInvaders-v0` | `Discrete(4)`: NOOP, LEFT, RIGHT, FIRE | `Box(400)`: cannon, aliens, bombs, laser and shields planes | Bomb hits the cannon, or aliens reach the cannon row (terminated); `max_steps` (truncated) | `score` | 1500 → not overridden |
+| `GridPacMan-v0` | `Discrete(5)`: NOOP, LEFT, RIGHT, UP, DOWN | `Box(400)`: walls, player, pellets (power pellet = 1), ghosts (frightened = 0.5) | Touching a ghost while not powered (terminated); `max_steps` (truncated) | `score` | 800 → not overridden |
+| `RubiksCube-v0` | `Discrete(12)` = 2 × face + direction (faces U, D, F, B, L, R; even clockwise, odd counter-clockwise) | `Box(54)`: sticker colors / 5 (faces ordered U, D, F, B, L, R) | Cube solved (terminated); `max_steps` (truncated) | `solve_rate` | 100 → 50 (DQN, PPO recipes), 100 (deep, gated, autodidactic) |
+| `MultiTurnAgentGym-v0` | `Discrete(8)`: FINISH_TASK, QUERY_DATABASE, SEND_EMAIL, SEARCH_KB, CALCULATE, ESCALATE_HUMAN, RETRY_TOOL, CLARIFY_QUERY | `vector` mode (SB3): `Box(32)` dialogue state. `text` mode (Agent GRPO): query, last tool result, progress, remaining steps | Task finished (terminated); `max_steps` (truncated) | `task_success` | 8 → 8 |
+
+#### Per-game detail
+
+Each game below lists the **action space**, the **state** the agent observes, the **reward**, and how the episode
+ends. Default values are the constructor defaults; "recipe" values are what the shipped recipe sets.
+
+##### `Snake-v0`
+
+- **Action space.** `Discrete(4)`, absolute directions: 0 UP, 1 RIGHT, 2 DOWN, 3 LEFT. The snake moves one cell per
+  step. A command that reverses the current heading by 180° is ignored, so the snake keeps going straight. It starts
+  with length 3 in the middle of the board, heading right.
+- **State** (`obs_type: features`, the recipe setting): 28 floats, all relative to the snake's current heading.
+
+  | Group | Size | Meaning |
+  |-------|------|---------|
+  | Immediate danger | 3 | 1 if the cell straight, right, or left of the head is a wall or body |
+  | Path clearance | 3 | Free cells ahead in each of those directions, up to 5, divided by 5 |
+  | Heading | 4 | One-hot: up, right, down, left |
+  | Food direction | 4 | 1 if the food is above, right of, below, or left of the head |
+  | Food offset | 2 | Row and column offset to the food, divided by grid height and width |
+  | Spatial scalars | 3 | Manhattan distance to food (normalized), snake length / grid cells, fraction of the 8 neighbouring cells that are free |
+  | Wall distances | 4 | Distance from the head to the top, bottom, left, and right walls, divided by grid size |
+  | Advanced spatial | 2 | Fraction of the food's 4 neighbours that are free; Manhattan distance to the tail (normalized) |
+  | Reachable space | 3 | BFS flood-fill from the cell after a straight, right, or left move: the fraction of the grid still reachable, with the tail cell counted as free |
+
+  The default `obs_type: grid` is instead the flattened H×W board: empty 0, body 0.5, head 1.0, food −1.0.
+- **Reward.** Per step: `survival_bonus` (default 0.1, recipe 0.01), plus ±`distance_weight` (default 1.0, recipe 0.3):
+  plus if the head is now closer to the food by Manhattan distance, minus if not. Eating food adds `food_reward`
+  (default 10, recipe 20). Dying returns `death_penalty` (−10) alone. With recipe values: a step toward food is
+  +0.31, a step away is −0.29, and eating is 20 + 0.01 − 0.3 = +19.71 (the new food's distance becomes the baseline,
+  so the distance term is negative on the eating step).
+- **Episode.** Ends on a wall or self collision (terminated), or after `max_steps` (default 500, recipe 2000;
+  truncated). Board defaults to 16×16; the recipe curriculum runs 8×8, 12×12, then 16×16.
+
+##### `Tetris-v0`
+
+- **Action space.** `Discrete(40)`: `action = rotation × 10 + column`, with rotation 0–3 and column 0–9. One step
+  places one whole piece: it is dropped straight down at that column in that rotation. A rotation beyond what the piece
+  has is clamped to its last one, and the column is clamped so the piece stays inside the board, so several actions can
+  be the same placement.
+- **State.** `Box(18)`, all values in [0, 1]:
+
+  | Index | Feature |
+  |-------|---------|
+  | 0 | Lines cleared by the last placement ÷ 4 |
+  | 1 | Holes ÷ 200 (empty cells below a filled cell in the same column) |
+  | 2 | Bumpiness ÷ 180 (sum of height differences between adjacent columns) |
+  | 3 | Sum of column heights ÷ 200 |
+  | 4–10 | One-hot of the current piece (7 types) |
+  | 11–17 | One-hot of the next piece (7 types) |
+
+  The board is 20 rows × 10 columns. `get_next_states()` returns, for each valid placement of the current piece, the
+  4-feature vector (indices 0–3) of the board after that placement. The `actor_critic` trainer scores those and picks
+  the best, so it never needs the piece one-hots.
+- **Reward.** Per piece placed: `piece_placement` (1.0) + `line_clear_multiplier` (10.0) × lines². So no line is +1,
+  one line +11, two +41, three +91, four +161. A placement with no valid position returns `death_penalty` (−2.0).
+  The recipe values equal the defaults.
+- **Episode.** Game over when a piece cannot be placed (terminated), or after `max_steps` pieces (1000; truncated).
+  The goal metric `lines_cleared` is the episode total.
+
+##### `Game2048-v0`
+
+- **Action space.** `Discrete(4)`: 0 UP, 1 DOWN, 2 LEFT, 3 RIGHT. All tiles slide in that direction and equal
+  neighbours merge once per move. A move that changes nothing is *invalid*: no tile spawns and the reward is −1.
+- **State.** `Box(16)`: the 4×4 board in row-major order. Each tile is `log2(value) / 16`, and an empty cell is 0. A 2
+  is 0.0625, a 2048 is 11/16 = 0.6875, a 4096 is 0.75.
+- **Reward.** On a valid move: merged points × `merge_multiplier` (1.0) + `empty_tile_bonus` × number of empty cells
+  after the move (default 0, DQN recipe 0.1) + `corner_bonus` if the largest tile sits in a corner (default 0, DQN
+  recipe 0.5). Merging two 8s scores 16 points. A new tile spawns after each valid move: a 2 with 90%, a 4 with 10%.
+  `game2048_lookahead_dqn_v1` sets no shaping, so it trains on merge points only.
+- **Episode.** Terminated when no move is possible (board full with no equal neighbours) or after
+  `max_invalid_moves` (10) invalid moves in a row; truncated at `max_steps` (2000, counting invalid moves). The goal
+  metric `score` is the cumulative merge points, without shaping. `get_next_states()` gives the deterministic board
+  after each valid slide, before the random spawn, which is what the lookahead trainer evaluates.
+
+##### `MinAtar-Breakout-v0`
+
+- **Action space.** `Discrete(3)`: 0 NOOP, 1 LEFT, 2 RIGHT. The 2-cell-wide paddle moves one column per step along
+  row 9.
+- **State.** `Box(400)`: four flattened 10×10 planes. Plane 0 is the paddle (row 9). Plane 1 is the ball. Plane 2 is
+  the bricks (rows 1–3, 30 bricks at the start). Plane 3 marks the ball's cell with 1.0 if it is moving down or 0.5 if
+  moving up. Only the vertical direction is encoded; horizontal direction is not in the state.
+- **Reward.** `brick_reward` (1.0) per brick; `paddle_hit_reward` (0.1) per paddle bounce; +10 for clearing every
+  brick (the wall refills and play continues); `death_penalty` (−1.0) when the ball is missed. The ball bounces off
+  the side and top walls; hitting the paddle's left cell sends it left, the right cell sends it right. The recipe
+  values equal the defaults.
+- **Episode.** Terminated when the ball is missed; truncated at `max_steps` (1500).
+
+##### `MinAtar-Asterix-v0`
+
+- **Action space.** `Discrete(6)`: 0 NOOP, 1 LEFT, 2 UP, 3 RIGHT, 4 DOWN, 5 FIRE (FIRE does nothing). The player
+  moves one cell, within columns 0–9 and rows 1–8, starting at (5, 5).
+- **State.** `Box(400)`, four planes: player; enemies; trail (the cell behind each moving entity, which shows its
+  heading); gold.
+- **Reward.** `gold_reward` (1.0) when the player reaches a gold item; `death_penalty` (−1.0) on touching an enemy.
+  Each new entity enters at the left or right edge into one of 8 row slots and is gold with probability 1/3. With
+  `ramping` on (default), spawning and movement speed up about every 100 steps.
+- **Episode.** Terminated on enemy contact; truncated at `max_steps` (1000).
+
+##### `MinAtar-Asteroids-v0`
+
+- **Action space.** `Discrete(5)`: 0 NOOP, 1 TURN_LEFT, 2 TURN_RIGHT, 3 THRUST, 4 FIRE. The ship faces one of four
+  cardinal directions. Turning rotates 90°. THRUST moves one cell forward and is the only way to move. FIRE launches a
+  bullet in the facing direction (at most 4 in flight, each lasting 5 steps). The grid wraps around on every edge.
+- **State.** `Box(400)`, four planes: ship position; the cell the ship is facing; asteroids (1.0 large, 0.5 small);
+  bullets. The episode starts with 4 large asteroids near the corners; asteroids move every second step.
+- **Reward.** `asteroid_hit_reward` × asteroid size per hit: a large asteroid is worth 2.0 and splits into two small
+  ones worth 1.0 each. Clearing every asteroid gives `wave_clear_bonus` (5.0) and a new wave. A collision with an
+  asteroid returns `death_penalty` (−1.0).
+- **Episode.** Terminated on collision; truncated at `max_steps` (1500).
+
+##### `MinAtar-Freeway-v0`
+
+- **Action space.** `Discrete(3)`: 0 NOOP, 1 UP (toward row 0), 2 DOWN (toward row 9). The chicken starts at row 9,
+  column 4.
+- **State.** `Box(400)`, four planes: the chicken; cars moving left; cars moving right; and a lane plane in which
+  the two sidewalk rows (0 and 9) are 1.0 and each of the 8 traffic lanes holds its speed as 1 / (steps per advance).
+  Lanes advance every 1 to 3 steps, odd rows travel left and even rows right, with 1–2 cars per lane.
+- **Reward.** `cross_reward` (1.0) each time the chicken reaches row 0, after which it returns to row 9. A collision
+  costs `death_penalty` (−1.0) and sends the chicken back to row 9.
+- **Episode.** Collisions end the episode only when `terminate_on_collision` is true (default false). By default it
+  runs to `max_steps` (1500; truncated). The goal metric `score` counts crossings (× `cross_reward`); collision
+  penalties affect the training reward but are not subtracted from `score`.
+
+##### `MinAtar-Seaquest-v0`
+
+- **Action space.** `Discrete(6)`: 0 NOOP, 1 LEFT, 2 RIGHT, 3 UP, 4 DOWN, 5 FIRE. LEFT and RIGHT also set the
+  facing direction. The submarine moves between row 0 (surface) and row 8. FIRE shoots a torpedo in the facing
+  direction (at most 2 in flight).
+- **State.** `Box(400)`, four planes: the submarine (1.0, with its nozzle cell 0.5); enemies (sharks 0.7, enemy
+  submarines 1.0); divers, plus row 9 filled for each diver held (0–6); torpedoes (yours 1.0, enemy 0.5), plus an
+  oxygen gauge across row 0.
+- **Reward.** `enemy_kill_reward` (1.0) per kill; `diver_pickup_reward` (0.5) per diver picked up; on reaching the
+  surface with divers, `diver_rescue_reward` (2.0) for one diver, or, when holding all 6, 6 × 2.0 + `wave_clear_bonus`
+  (5.0) = 17.0. Surfacing refills oxygen (`oxygen_max` 200, drained one per step while submerged). `death_penalty`
+  (−1.0) on death. Sharks move every 2 steps; enemy submarines every 3 and sometimes fire when the player is ahead of
+  them. Up to 4 enemies and 2 swimming divers are on screen.
+- **Episode.** Terminated on an enemy or enemy-torpedo hit, running out of oxygen, or surfacing with no divers;
+  truncated at `max_steps` (1500).
+
+##### `MinAtar-SpaceInvaders-v0`
+
+- **Action space.** `Discrete(4)`: 0 NOOP, 1 LEFT, 2 RIGHT, 3 FIRE. The cannon moves along row 9. FIRE launches a
+  laser upward (at most 3 in flight).
+- **State.** `Box(400)`, four planes: the cannon; aliens; alien bombs; and player lasers plus shields. Shield cells
+  on row 8 hold hit points as 1.0 (2 left) or 0.5 (1 left). A wave is 12 aliens in rows 1–3, columns 1, 3, 5, 7.
+  Shields sit in columns 2, 5, and 7 with 2 hit points each.
+- **Reward.** `alien_kill_reward` (1.0) per alien; `wave_clear_bonus` (5.0) for clearing the wave, which respawns.
+  `death_penalty` (−1.0) on death. Aliens step sideways every 4 steps and drop a row at the edge; on each alien step
+  there is a 40% chance of a bomb (at most 3 in flight).
+- **Episode.** Terminated when a bomb hits the cannon or aliens reach row 9; truncated at `max_steps` (1500).
+
+##### `GridPacMan-v0`
+
+- **Action space.** `Discrete(5)`: 0 NOOP, 1 LEFT, 2 RIGHT, 3 UP, 4 DOWN. Pac-Man moves one cell unless there is a wall.
+- **State.** `Box(400)`, four planes: walls; Pac-Man; pellets (regular and power pellets both 1.0); ghosts (1.0
+  normally, 0.5 while frightened). The 10×10 maze is fixed. Pac-Man starts at (7, 4) and the four ghosts at (1, 4),
+  (1, 5), (3, 1), (3, 8).
+- **Reward.** `pellet_reward` (1.0); `power_reward` (2.0, which also frightens the ghosts for 15 steps);
+  `ghost_eat_reward` (5.0) for eating a frightened ghost, which sends it home; `clear_bonus` (10.0) for clearing every
+  pellet, after which the maze refills; `death_penalty` (−1.0) on touching a ghost that is not frightened. Ghosts
+  move every other step, avoid reversing direction, chase Pac-Man by Manhattan distance, and head for fixed corners
+  while frightened.
+- **Episode.** Terminated on a fatal ghost contact; truncated at `max_steps` (800).
+
+##### `RubiksCube-v0`
+
+- **Action space.** `Discrete(12)`: `action = 2 × face + direction`, with faces ordered U, D, F, B, L, R. Even
+  actions are clockwise quarter turns and odd actions counter-clockwise, so `a ^ 1` undoes `a`. (The `ACTION_NAMES`
+  tuple in `envs/rubiks_cube_env.py` lists a different order, L, R, F, B for actions 4–11, and is only used to label
+  test failures. Training is unaffected.)
+- **State.** `Box(54)`: the 54 sticker colors as `color / 5`, six faces of nine stickers in the order U, D, F, B, L, R.
+  The solved cube has every sticker equal to its face index. The move counter is not part of the state.
+- **Reward.** Each turn: `step_penalty` (−0.1) + `distance_weight` (0.1) × (previous distance − new distance). The
+  turn that solves the cube adds `solve_bonus` (10.0). Distance is the number of mismatched stickers
+  (`shaping: sticker`, range 0–54, the default and the recipe setting) or of misplaced corners and edges
+  (`shaping: cubie`, range 0–20). A turn that fixes 4 stickers pays −0.1 + 0.4 = +0.3.
+- **Episode.** `reset()` applies `scramble_moves` random turns (default 5), never choosing the inverse of the previous
+  turn. Terminated when solved; truncated at `max_steps` (default 100; DQN and PPO recipes 50). The `info` dict carries
+  `solve_rate` (1.0 or 0.0), the remaining distance, and the move counts.
+
+##### `MultiTurnAgentGym-v0`
+
+- **Action space.** `Discrete(8)`, one tool call per step: 0 FINISH_TASK, 1 QUERY_DATABASE, 2 SEND_EMAIL,
+  3 SEARCH_KB, 4 CALCULATE, 5 ESCALATE_HUMAN, 6 RETRY_TOOL, 7 CLARIFY_QUERY.
+- **State** (`obs_mode: vector`, used by SB3): 32 floats in [0, 1].
+
+  | Index | Feature |
+  |-------|---------|
+  | 0 | Turn count ÷ `max_steps` |
+  | 1–8 | One-hot of the active scenario |
+  | 9–16 | One-hot of the last tool called |
+  | 17 | Last tool status (1 success, 0 error or none yet) |
+  | 18 | Goal progress: completed milestones ÷ required milestones |
+  | 19–26 | Bitmask of tools used so far |
+  | 27 | 1 if the same tool was called twice in a row |
+  | 28–31 | Scenario flags: requires email, requires calculation, is escalation, is blocked |
+
+  With `obs_mode: text` (used by Agent GRPO) the state is a string with the query, the last tool result, progress,
+  and the remaining step budget.
+- **Reward.** `step_reward` (0.5) for a tool call that matches the scenario's next milestone; `invalid_penalty` (0.2)
+  for a redundant or irrelevant call, with an extra −0.1 for repeating the same invalid tool; `turn_penalty` (0.05)
+  every step; −1.0 for `FINISH_TASK` before the required milestones are done; `completion_reward` (2.0) when
+  `FINISH_TASK` follows all verified milestones. `tool_failure_prob` (0) can inject transient tool errors.
+- **Episode.** One of 8 fixed scenarios is picked per episode (or fixed with `scenario_idx`): order status and delay
+  notification, refund policy search and calculation, system triage and team alert, billing query and tax
+  calculation, security-breach escalation, ambiguous order clarification, database timeout and retry, and end-to-end
+  customer-support triage. Each defines a required tool sequence ending in `FINISH_TASK`. `FINISH_TASK` ends the
+  episode (success only if all milestones were met); otherwise it is truncated at `max_steps` (8).
 
 ### 4.1 Snake
 
