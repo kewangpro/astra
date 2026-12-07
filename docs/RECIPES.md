@@ -481,7 +481,9 @@ block holds the settings:
 - **Solve:** beam search over the simulator, width 256, depth 12 (`beam_width`, `beam_max_steps`), ranking states by
   predicted distance.
 - **Eval and play:** `train_config.json` records `eval_search: beam`, so goal eval, play, and the benchmark route
-  through `BeamPlayer`/`beam_solve`.
+  through `BeamPlayer`/`beam_solve`. The play inspector shows the value net's score for each of the 12 turns (minus the
+  predicted moves-to-solve after the turn, with a softmax for the bars); the move played comes from the beam search.
+- **Models page:** the trainer writes no reward, so the registry shows the mission's `solve_rate` as the best metric.
 - **Result:** missions `2e0d8876` and `04a9e148` reached `solve_rate` 1.0 at 10 moves; a direct 100-scramble check also
   scored 1.000. This is search guided by a learned value, not a standalone policy.
 - **Env:** `scramble_moves` 10, `max_steps` 100. `algorithm` is `PPO` only so the named-recipe match succeeds.

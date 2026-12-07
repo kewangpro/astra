@@ -54,7 +54,7 @@ Manual ML training is repetitive and error-prone. Engineers often spend hours:
 ### 4.5. Smart Visualizer
 - Automatically captures video of "Breakthrough Moments."
 - Generates CNN activation maps and feature plots.
-- **Play / inference**: Live canvas on `/models/{id}` for Gym policies (Snake, Tetris, 2048, Rubik's Cube, MinAtar suite, Grid Pac-Man, AgentGym). Non-game / routing LoRA champions use a prompt → completion panel backed by Mini SSH inference. Missions train; models run the checkpoint.
+- **Play / inference**: Live canvas on `/models/{id}` for Gym policies (Snake, Tetris, 2048, Rubik's Cube as a draggable 3D cube that animates each layer turn, MinAtar suite, Grid Pac-Man, AgentGym). Non-game / routing LoRA champions use a prompt → completion panel backed by Mini SSH inference. Missions train; models run the checkpoint.
 - **Tournament**: Gym arenas stay fixed-seed rollouts. Routing / NLP arenas rank LoRA adapters from registered suite metrics and may crown a domain champion.
 
 ### 4.6. Autonomous Iteration Loop
@@ -97,7 +97,7 @@ Manual ML training is repetitive and error-prone. Engineers often spend hours:
 - Employs a specialized `Game2048ValueNet` architecture with target network stabilization.
 
 ### 4.14. Live Policy Audit & Explainability Inspector
-- Streams real-time action probabilities, Q-values, and Shannon policy entropy over WebSockets to the model play page (`/models/{id}`). Search-based players (Rubik's Cube `autodidactic_value`) have no policy, so they send moves without probabilities or Q-values.
+- Streams real-time action probabilities, Q-values, and Shannon policy entropy over WebSockets to the model play page (`/models/{id}`). Search-based players (Rubik's Cube `autodidactic_value`) have no policy, so for each of the 12 turns they send a score (minus the value net's predicted moves-to-solve after that turn) as the Q-value and its softmax as the probability. The move actually played comes from the full beam search, so it is not always the top bar.
 - Features confidence indicators and high certainty vs. high exploration categorization, providing immediate visibility into model decision dynamics.
 
 ### 4.15. MinAtar Arcade Benchmark Suite
@@ -108,7 +108,7 @@ Manual ML training is repetitive and error-prone. Engineers often spend hours:
 ### 4.16. Model Registry & Tournament Leaderboard
 - **Gym arenas**: head-to-head across fixed deterministic seeds (`2000 + ep`). Each checkpoint is scored in its own `train_config` env — the same table the model player loads — not a shared env from the first zip. Reward-shaped Pac-Man (`pellet_reward=10`) therefore ranks near play (~530), not on default 1-point dots. Computes mean, std, min, max, per-seed scores, and tie-split win rates; leaderboard rows show `env_kwargs` when they differ from defaults. A value-net checkpoint (`autodidactic_value`) plays by beam search and scores 1 for a solved cube, 0 otherwise.
 - **LoRA arenas** (`routing`, `nlp`): rank registry adapters by registered suite metrics (`pass_rate`×100 or `100/(1+eval_loss)`, with checkpoint/telemetry fallback). Mini `adapters/…` paths are valid candidates; no live `bare_eval` on the arena button.
-- Registry `best_metric_value` tracks mission scores / `checkpoints/best_score.txt` after insert. Crowning a model is exclusive per **domain** (`Snake-v0`, `routing`, `nlp`, …).
+- Registry `best_metric_value` tracks mission scores / `checkpoints/best_score.txt` after insert. Models without a `best_score.txt` (the Rubik's value-net trainer, which has no reward) take the mission's goal metric instead (for example `solve_rate`). Deleting a model leaves a `<checkpoint>.registry_deleted` marker so the disk scan does not re-register it; a newer checkpoint from the same mission registers again. Crowning a model is exclusive per **domain** (`Snake-v0`, `routing`, `nlp`, …).
 
 ### 4.17. Recipe Library, Lineage DAG Visualizer & Unified Mission Dispatch
 - Searchable gallery of canonical training blueprints across RL, Fine-tuning, and ML paradigms.

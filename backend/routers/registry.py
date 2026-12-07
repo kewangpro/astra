@@ -313,6 +313,28 @@ async def _auto_sync_disk_checkpoints(db: AsyncSession) -> None:
     await _refresh_model_scores_from_disk(db)
 
 
+async def _fill_metric_from_mission(db: AsyncSession, rec: ModelRecord) -> bool:
+    """Set rec's best metric from its mission's goal metric. True when rec changed."""
+    m_id = mission_id_from_model(rec)
+    if not m_id:
+        return False
+    try:
+        mission = await db.get(Mission, m_id)
+        if mission is None or not mission.target_metric or mission.best_metric_value in (None, ""):
+            return False
+        name = next(iter(mission.target_metric))
+        value = float(mission.best_metric_value)
+    except Exception:
+        return False
+    if rec.best_metric_name == name and rec.best_metric_value is not None and abs(
+        float(rec.best_metric_value) - value
+    ) <= 1e-9:
+        return False
+    rec.best_metric_name = name
+    rec.best_metric_value = value
+    return True
+
+
 async def _refresh_model_scores_from_disk(db: AsyncSession) -> None:
     """Bump registry scores when checkpoints/best_score.txt is higher.
 
@@ -331,6 +353,10 @@ async def _refresh_model_scores_from_disk(db: AsyncSession) -> None:
             continue
         score_file = os.path.join(os.path.dirname(path), "best_score.txt")
         if not os.path.exists(score_file):
+            # No training callback wrote mean_reward (e.g. the value-net + beam trainer),
+            # so show the mission's goal metric (solve_rate, ...) instead of a blank.
+            if await _fill_metric_from_mission(db, rec):
+                changed = True
             continue
         try:
             score = float(open(score_file).read().strip())

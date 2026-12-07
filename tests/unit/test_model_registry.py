@@ -612,3 +612,42 @@ async def test_prune_duplicate_model_records_keeps_champion():
     assert champ.checkpoint_path == canonical_checkpoint_path(path_a)
 
 
+
+
+@pytest.mark.asyncio
+async def test_refresh_fills_goal_metric_when_no_best_score_file(db_session, tmp_path):
+    """Value-net + beam models write no best_score.txt; show the mission's goal metric."""
+    from backend.models.mission import Mission
+    from backend.models.model_registry import ModelRecord
+    from backend.routers.registry import _refresh_model_scores_from_disk
+
+    mid = "f5f32a31-18e1-44d1-b6a2-00d56b9fb065"
+    ckpt = tmp_path / "missions" / mid / "checkpoints"
+    ckpt.mkdir(parents=True)
+    (ckpt / "best_model.pth").write_bytes(b"x")
+    db_session.add(Mission(
+        id=mid, goal="Train a RubiksCube-v0 agent", task_type="rl",
+        target_metric={"solve_rate": 0.5}, best_metric_value="1.0", status="completed",
+    ))
+    rec = ModelRecord(
+        name="PPO RubiksCube-v0 (f5f32a31)", domain="RubiksCube-v0", framework="torch",
+        architecture="PPO", checkpoint_path=str(ckpt / "best_model.pth"),
+        weights_path=str(ckpt / "best_model.pth"),
+        best_metric_name="mean_reward", best_metric_value=None,
+        extra_metadata={"mission_id": mid},
+    )
+    db_session.add(rec)
+    await db_session.commit()
+
+    await _refresh_model_scores_from_disk(db_session)
+    await db_session.refresh(rec)
+    assert rec.best_metric_name == "solve_rate"
+    assert rec.best_metric_value == 1.0
+
+    # A best_score.txt (mean_reward from an SB3 callback) still wins when present.
+    (ckpt / "best_score.txt").write_text("12.5")
+    rec.best_metric_name, rec.best_metric_value = "mean_reward", None
+    await db_session.commit()
+    await _refresh_model_scores_from_disk(db_session)
+    await db_session.refresh(rec)
+    assert (rec.best_metric_name, rec.best_metric_value) == ("mean_reward", 12.5)
