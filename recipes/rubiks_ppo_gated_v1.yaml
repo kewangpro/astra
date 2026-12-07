@@ -1,5 +1,5 @@
 name: rubiks_ppo_gated_v1
-version: "1.0.0"
+version: "1.1.0"
 created_at: "2026-12-05"
 task_type: rl
 gym_id: gymnasium:RubiksCube-v0
@@ -8,14 +8,16 @@ domain: RubiksCube
 env_id: RubiksCube-v0
 algorithm: PPO
 description: >
-  Stage-1 PPO for RubiksCube-v0 (performance-gated curriculum + cubie shaping).
-  The 3- and 5-move phases advance as soon as the rolling solve_rate over the
-  last 50 training episodes reaches 0.6, capped by their timestep budgets. The
-  final 7-move phase runs to its cap. Shaping counts misplaced corners and edges
-  (shaping: cubie, 0..20) instead of mismatched stickers (0..54), so
-  distance_weight is raised to 0.25 to keep per-turn shaping comparable.
-  Goal-metric eval uses the base env_kwargs (scramble_moves 7), so solve_rate
-  measures 7-move scrambles with the policy only (no eval_lookahead).
+  Stage-1 PPO for RubiksCube-v0 with a performance-gated curriculum that climbs
+  one scramble move at a time from 1 to 7. Each phase advances as soon as the
+  rolling solve_rate over its last 50 training episodes reaches the gate,
+  capped by its timestep budget; the final 7-move phase runs to its cap.
+  Sticker shaping (the env default) is kept: in 200k-step A/B runs on the
+  fixed engine, a 1 -> 2 -> 3 curriculum reached solve_rate 0.33 at 3 moves
+  with sticker shaping against 0.06 with cubie shaping, and starting directly
+  at 3 moves reached at most 0.02 with either. Goal-metric eval uses the base
+  env_kwargs (scramble_moves 7), so solve_rate measures 7-move scrambles with
+  the policy only (no eval_lookahead).
 
 target_metric:
   solve_rate: 0.5
@@ -37,35 +39,55 @@ hyperparameters:
   max_grad_norm: 0.5
   policy_kwargs:
     net_arch: [256, 256]
-  total_timesteps: 1000000
+  total_timesteps: 1500000
   telemetry_interval: 2048
   eval_episodes: 20
 
 reward_shaping:
   solve_bonus: 10.0
   step_penalty: -0.1
-  distance_weight: 0.25
-  shaping: cubie
+  distance_weight: 0.1
+  shaping: sticker
 
 env_kwargs:
   scramble_moves: 7
   max_steps: 100
   solve_bonus: 10.0
   step_penalty: -0.1
-  distance_weight: 0.25
-  shaping: cubie
+  distance_weight: 0.1
+  shaping: sticker
 
 curriculum:
   phases:
+    - scramble_moves: 1
+      timesteps: 100000
+      advance_when:
+        solve_rate: 0.8
+      gate_window: 50
+    - scramble_moves: 2
+      timesteps: 150000
+      advance_when:
+        solve_rate: 0.7
+      gate_window: 50
     - scramble_moves: 3
       timesteps: 200000
       advance_when:
         solve_rate: 0.6
       gate_window: 50
-    - scramble_moves: 5
-      timesteps: 300000
+    - scramble_moves: 4
+      timesteps: 200000
       advance_when:
-        solve_rate: 0.6
+        solve_rate: 0.5
+      gate_window: 50
+    - scramble_moves: 5
+      timesteps: 250000
+      advance_when:
+        solve_rate: 0.5
+      gate_window: 50
+    - scramble_moves: 6
+      timesteps: 250000
+      advance_when:
+        solve_rate: 0.5
       gate_window: 50
     - scramble_moves: 7
-      timesteps: 500000
+      timesteps: 350000
