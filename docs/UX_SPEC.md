@@ -45,7 +45,8 @@
   - **Gym**: environment + fixed-seed episodes (3–20); SB3, lookahead PyTorch, or value-net beam search (Rubik's Cube; scored solved or not) on identical seeds; per-seed scores and tie-split win rates.
   - **LoRA**: target `routing` or `nlp` — one suite score per adapter from registered metrics (`pass_rate`×100 or `100/(1+eval_loss)`); Mini `adapters/…` paths are valid candidates (no local zip required). Episode chips hidden.
   - Dynamic Leaderboard (rank, Mean Score ± Std, Min/Max; Gym also Win Rate % and per-seed bars).
-  - Crowning a champion is exclusive per domain.
+  - The arena crowns the top of the leaderboard (`update_champion=true`); crowning is exclusive per domain.
+  - Rubik's Cube: every model is scored solved or not on the same 10-move scrambles (`RUBIKS_TOURNAMENT_ENV_KWARGS`), not on shaped reward or its own training depth.
 
 ### 2.5. The Completed Missions Archive (`/completed`)
 - **Gallery Layout**: Modeled after the Recipe Library (`/recipes`) with dark glass UI, KPI overview cards, and responsive 3-column card grid (`grid-cols-1 md:grid-cols-2 lg:grid-cols-3`).

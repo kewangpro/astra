@@ -70,6 +70,9 @@ def _tournament_env_kwargs(
     return kw
 
 
+# Shared Rubik's Cube tournament task (solve rate on the same scrambles).
+RUBIKS_TOURNAMENT_ENV_KWARGS = {"scramble_moves": 10, "max_steps": 100}
+
 _LOOKAHEAD_TRAINER_TYPES = {"actor_critic", "lookahead_dqn", "lookahead_ppo", "lookahead_a2c"}
 _AUTODIDACTIC_TRAINER_TYPE = "autodidactic_value"
 
@@ -662,6 +665,12 @@ def run_tournament_match(
         from envs.rubiks_search import BeamPlayer
 
         overlay = dict(env_kwargs) if env_kwargs else {}
+        is_rubiks = env_id.startswith("RubiksCube")
+        if is_rubiks:
+            # One shared task for everyone: each checkpoint's own train_config
+            # depth (3 for a DQN, 10 for a value net) made the leaderboard
+            # compare different puzzles. Callers may still override via overlay.
+            overlay = {**RUBIKS_TOURNAMENT_ENV_KWARGS, **overlay}
 
         loaded_models = []
         for entry in checkpoint_entries:
@@ -751,7 +760,9 @@ def run_tournament_match(
                     obs, r, done, truncated, info = env.step(action)
                     ep_reward += float(r)
                     if done or truncated:
-                        if isinstance(m["model"], BeamPlayer):
+                        if is_rubiks:
+                            # Solved-or-not for every model: shaped reward is
+                            # not comparable with a beam player's 0/1 outcome.
                             from envs.rubiks_cube_env import solved_cube
                             ep_score = float(np.array_equal(base_env._cube, solved_cube()))
                         elif hasattr(base_env, "_lines_cleared_episode"):

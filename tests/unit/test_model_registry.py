@@ -651,3 +651,35 @@ async def test_refresh_fills_goal_metric_when_no_best_score_file(db_session, tmp
     await _refresh_model_scores_from_disk(db_session)
     await db_session.refresh(rec)
     assert (rec.best_metric_name, rec.best_metric_value) == ("mean_reward", 12.5)
+
+
+def test_rubiks_tournament_scores_solved_or_not_on_one_shared_depth(tmp_path, monkeypatch):
+    """Policy models must not win on shaped reward or on an easier scramble depth."""
+    import json
+    import numpy as np
+    import stable_baselines3
+    from backend.evaluator.benchmark import (
+        RUBIKS_TOURNAMENT_ENV_KWARGS,
+        run_tournament_match,
+    )
+
+    class _Idle:
+        def predict(self, obs, deterministic=True):
+            return np.array(0), None
+
+    monkeypatch.setattr(stable_baselines3.PPO, "load", classmethod(lambda cls, p: _Idle()))
+    entries = []
+    for name, depth in (("easy", 3), ("hard", 10)):
+        d = tmp_path / name
+        d.mkdir()
+        (d / "best_model.zip").write_bytes(b"x")
+        (d / "train_config.json").write_text(
+            json.dumps({"env_kwargs": {"scramble_moves": depth, "solve_bonus": 10.0}})
+        )
+        entries.append({"id": name, "name": name, "path": str(d / "best_model.zip")})
+
+    res = run_tournament_match(checkpoint_entries=entries, env_id="RubiksCube-v0", n_episodes=2)
+    for row in res["leaderboard"]:
+        assert row["env_kwargs"]["scramble_moves"] == RUBIKS_TOURNAMENT_ENV_KWARGS["scramble_moves"]
+        assert row["env_kwargs"]["max_steps"] == RUBIKS_TOURNAMENT_ENV_KWARGS["max_steps"]
+        assert set(row["scores"]) <= {0.0, 1.0}
