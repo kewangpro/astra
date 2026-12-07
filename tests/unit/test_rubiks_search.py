@@ -77,3 +77,101 @@ def test_cubie_distance_is_a_valid_search_signal():
     c = solved_cube()
     _apply_move(c, 2)
     assert cubie_mismatch(c) > 0
+
+
+def _run_gen(coro):
+    """Run a coroutine on a private loop; asyncio.run() would clear the global loop for later tests."""
+    import asyncio
+
+    loop = asyncio.new_event_loop()
+    try:
+        return loop.run_until_complete(coro)
+    finally:
+        loop.close()
+
+
+def test_beam_player_solves_live_cube_one_turn_at_a_time():
+    from envs.rubiks_search import BeamPlayer
+    from envs.rubiks_cube_env import RubiksCubeEnv
+
+    env = RubiksCubeEnv(scramble_moves=2, seed=3)
+    env.reset(seed=3)
+    player = BeamPlayer(_sticker_distance_fn, beam_width=256, max_steps=12)
+    player.reset()
+    cube = env._cube.copy()
+    for _ in range(12):
+        if np.array_equal(cube, solved_cube()):
+            break
+        _apply_move(cube, player.next_action(cube))
+    assert np.array_equal(cube, solved_cube())
+
+
+def test_beam_player_reset_clears_cached_path():
+    from envs.rubiks_search import BeamPlayer
+
+    player = BeamPlayer(_sticker_distance_fn)
+    player.path = [1, 2, 3]
+    player.reset()
+    assert player.path is None
+
+
+def test_autodidactic_recipe_declares_trainer_and_matches_ppo_only():
+    from backend.agent.code_generator import _load_named_rl_recipe
+
+    recipe = _load_named_rl_recipe("rubiks_autodidactic_v1", "RubiksCube-v0", "PPO")
+    assert recipe.get("trainer_type") == "autodidactic_value"
+    assert _load_named_rl_recipe("rubiks_autodidactic_v1", "RubiksCube-v0", "SAC") == {}
+
+
+def test_codegen_autodidactic_writes_script_and_beam_config(tmp_path, monkeypatch):
+    import json
+    from unittest.mock import AsyncMock, patch
+
+    from backend.agent.code_generator import CodeGenerator
+    from backend.config import settings
+
+    monkeypatch.setattr(settings, "data_path", str(tmp_path))
+    provider = AsyncMock()
+    plan = {
+        "task_type": "rl", "algorithm": "PPO", "env_id": "RubiksCube-v0",
+        "target_metric": {"solve_rate": 0.5}, "recipe": "rubiks_autodidactic_v1",
+        "trainer_type": "autodidactic_value", "env_kwargs": {},
+    }
+    with patch.object(CodeGenerator, "_query_lessons", return_value=[]):
+        path = _run_gen(
+            CodeGenerator(provider).generate_training_script("t-ad", plan, current_iteration=2)
+        )
+    provider.generate.assert_not_called()
+    code = open(path).read()
+    compile(code, path, "exec")
+    assert "trainer_type.txt" in code and "value_net.pt" in code
+    assert "_CURRICULUM_PHASES" not in code
+    assert "__PROJECT_ROOT__" not in code and "__TELEMETRY_URL__" not in code
+
+    ckpt = tmp_path / "missions" / "t-ad" / "checkpoints" / "train_config.json"
+    cfg = json.loads(ckpt.read_text())
+    assert cfg["trainer_type"] == "autodidactic_value"
+    assert cfg["eval_search"] == "beam"
+    assert cfg["beam_width"] == 256 and cfg["beam_max_steps"] == 12
+    assert cfg["env_kwargs"]["scramble_moves"] == 10
+
+
+def test_non_autodidactic_train_config_has_no_beam_keys(tmp_path, monkeypatch):
+    import json
+    from unittest.mock import AsyncMock, patch
+
+    from backend.agent.code_generator import CodeGenerator
+    from backend.config import settings
+
+    monkeypatch.setattr(settings, "data_path", str(tmp_path))
+    provider = AsyncMock()
+    provider.generate = AsyncMock(return_value="import os\n")
+    plan = {
+        "task_type": "rl", "algorithm": "PPO", "env_id": "RubiksCube-v0",
+        "target_metric": {"solve_rate": 0.5}, "recipe": "rubiks_ppo_gated_v1",
+        "env_kwargs": {},
+    }
+    with patch.object(CodeGenerator, "_query_lessons", return_value=[]):
+        _run_gen(CodeGenerator(provider).generate_training_script("t-ppo", plan))
+    cfg = json.loads((tmp_path / "missions" / "t-ppo" / "checkpoints" / "train_config.json").read_text())
+    assert "eval_search" not in cfg and "beam_width" not in cfg

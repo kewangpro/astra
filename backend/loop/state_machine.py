@@ -872,6 +872,16 @@ class LoopStateMachine:
                     if _lookahead_tt:
                         plan["trainer_type"] = _lookahead_tt
 
+                # A named recipe may declare its trainer (e.g. the stage-2
+                # autodidactic value net). Carry it onto the plan so codegen and
+                # train_config.json see the same trainer type.
+                if not plan.get("trainer_type"):
+                    _rcp_tt = self._recipe_trainer_type(
+                        plan.get("recipe"), plan.get("env_id", ""), plan.get("algorithm", ""),
+                    )
+                    if _rcp_tt:
+                        plan["trainer_type"] = _rcp_tt
+
                 if plan.get("algorithm"):
                     _canon = canonicalize_algorithm(plan["algorithm"])
                     if _canon:
@@ -2646,6 +2656,18 @@ class LoopStateMachine:
                 )
                 return forced, True
         return current, False
+
+    @staticmethod
+    def _recipe_trainer_type(recipe: Optional[str], env_id: str, algorithm: str) -> str:
+        """trainer_type declared by the mission's named recipe, or "" if none.
+
+        Only a recipe that matches env_id and algorithm counts (see
+        _load_named_rl_recipe), so an algorithm switch falls back to defaults.
+        """
+        if not recipe:
+            return ""
+        from backend.agent.code_generator import _load_named_rl_recipe
+        return str(_load_named_rl_recipe(recipe, env_id, algorithm).get("trainer_type") or "")
 
     @classmethod
     def _should_force_actor_critic(cls, env_id: str, algorithm: str, trainer_type: str, goal: str) -> bool:

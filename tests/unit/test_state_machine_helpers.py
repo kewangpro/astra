@@ -2420,3 +2420,13 @@ def test_strip_plan_foreign_hps_keeps_dqn_pivots():
     assert out["hyperparameters"]["exploration_fraction"] == 0.4
     assert out["hyperparameters"]["policy_kwargs"] == {"net_arch": []}
     assert "n_steps" not in out["hyperparameters"]
+
+
+def test_recipe_trainer_type_from_named_autodidactic_recipe():
+    assert LoopStateMachine._recipe_trainer_type(
+        "rubiks_autodidactic_v1", "RubiksCube-v0", "PPO",
+    ) == "autodidactic_value"
+    # Algorithm mismatch or no recipe: no trainer override.
+    assert LoopStateMachine._recipe_trainer_type("rubiks_autodidactic_v1", "RubiksCube-v0", "SAC") == ""
+    assert LoopStateMachine._recipe_trainer_type("rubiks_ppo_gated_v1", "RubiksCube-v0", "PPO") == ""
+    assert LoopStateMachine._recipe_trainer_type(None, "RubiksCube-v0", "PPO") == ""

@@ -263,6 +263,67 @@ Epoch 9: gym_id={gym_id} learner_id={learner_id} (AstraGym × AstraRL).
 
 # AgentGym: same SB3 contract, but best_score / early-stop key off task_success
 # (mean terminal info["task_success"]), with mean_reward kept as secondary telemetry.
+# Stage-2 autodidactic value net (trainer_type == "autodidactic_value").
+# Deterministic script, not LLM-generated: backward-scramble regression on the
+# cube simulator, then the play/goal-eval hooks search with the saved net.
+_AUTODIDACTIC_VALUE_SCRIPT = """\
+import json
+import os
+import re
+import sys
+import urllib.request
+
+import torch
+
+PROJECT_ROOT = __PROJECT_ROOT__
+CHECKPOINT_DIR = __CHECKPOINT_DIR__
+TELEMETRY_URL = __TELEMETRY_URL__
+MISSION_ID = __MISSION_ID__
+ITERATION = __ITERATION__
+MAX_DEPTH = __MAX_DEPTH__
+N_SAMPLES = __N_SAMPLES__
+EPOCHS = __EPOCHS__
+SEED = __SEED__
+
+sys.path.insert(0, PROJECT_ROOT)
+os.makedirs(CHECKPOINT_DIR, exist_ok=True)
+with open(os.path.join(CHECKPOINT_DIR, "trainer_type.txt"), "w") as _f:
+    _f.write("autodidactic_value")
+
+from envs.rubiks_search import train_value_net  # noqa: E402
+
+
+def _post(name, value, step):
+    body = json.dumps({
+        "mission_id": MISSION_ID, "name": name, "value": float(value),
+        "step": int(step), "iteration": ITERATION,
+    }).encode()
+    req = urllib.request.Request(
+        TELEMETRY_URL, data=body, headers={"Content-Type": "application/json"}, method="POST",
+    )
+    try:
+        urllib.request.urlopen(req, timeout=2)
+    except Exception as exc:
+        print("telemetry error:", exc, flush=True)
+
+
+def _log(msg):
+    print(msg, flush=True)
+    m = re.search(r"epoch (\\d+)/\\d+ mse=([0-9.]+)", msg)
+    if m:
+        _post("value_mse", m.group(2), m.group(1))
+
+
+model = train_value_net(
+    max_depth=MAX_DEPTH, n_samples=N_SAMPLES, epochs=EPOCHS, seed=SEED, log=_log,
+)
+# value_net.pt is what play and the goal-eval beam hook load. best_model.pth
+# holds the same weights so checkpoint copy/registry logic finds a model file.
+torch.save(model.state_dict(), os.path.join(CHECKPOINT_DIR, "value_net.pt"))
+torch.save(model.state_dict(), os.path.join(CHECKPOINT_DIR, "best_model.pth"))
+print("saved value net to", CHECKPOINT_DIR, flush=True)
+"""
+
 _AGENT_GYM_RL_TEMPLATE = """\
 Generate a complete RL training script using Stable-Baselines3.
 {env_setup}
@@ -3172,6 +3233,19 @@ def finetune_checkpoint_dir_relative(mission_id: str, iteration: int, stage_inde
     return os.path.join("adapters", f"astra_{mission_id[:8]}_iter{iteration}", "best")
 
 
+_AUTODIDACTIC_DEFAULTS = {
+    "max_depth": 12, "samples": 300_000, "epochs": 10, "seed": 0,
+    "beam_width": 256, "beam_max_steps": 12,
+}
+
+
+def _autodidactic_settings(recipe: dict) -> dict:
+    """Value-net training and beam-search knobs; a recipe may override via `autodidactic:`."""
+    cfg = dict(_AUTODIDACTIC_DEFAULTS)
+    cfg.update(recipe.get("autodidactic") or {})
+    return cfg
+
+
 class CodeGenerator:
     def __init__(self, provider: InferenceProvider) -> None:
         self._provider = provider
@@ -3181,6 +3255,34 @@ class CodeGenerator:
         """Return the set of valid SB3 constructor kwargs for an algorithm (empty = unknown)."""
         canon = canonicalize_algorithm(algorithm)
         return _VALID_ALGO_KEYS.get(canon.upper(), set()) if canon else set()
+
+    def _autodidactic_value_script(
+        self, mission_id: str, plan: dict, checkpoint_dir: str, current_iteration: int,
+    ) -> str:
+        """Render the deterministic stage-2 value-net training script."""
+        env_id = plan.get("env_id", "")
+        recipe = plan.get("recipe")
+        ad = _autodidactic_settings(_load_recipe_for_env(env_id, "PPO", recipe))
+        project_root = os.path.abspath(os.path.join(settings.data_path, ".."))
+        telemetry_url = (
+            f"http://{settings.telemetry_host}:{settings.api_port}"
+            f"/telemetry/missions/{mission_id}/metrics"
+        )
+        values = {
+            "__PROJECT_ROOT__": repr(project_root),
+            "__CHECKPOINT_DIR__": repr(checkpoint_dir),
+            "__TELEMETRY_URL__": repr(telemetry_url),
+            "__MISSION_ID__": repr(mission_id),
+            "__ITERATION__": str(int(current_iteration)),
+            "__MAX_DEPTH__": str(int(ad["max_depth"])),
+            "__N_SAMPLES__": str(int(ad["samples"])),
+            "__EPOCHS__": str(int(ad["epochs"])),
+            "__SEED__": str(int(ad["seed"])),
+        }
+        code = _AUTODIDACTIC_VALUE_SCRIPT
+        for token, value in values.items():
+            code = code.replace(token, value)
+        return code
 
     async def generate_training_script(
         self,
@@ -3342,6 +3444,9 @@ class CodeGenerator:
                 ]
                 code = await self._provider.generate(messages, GenerationConfig(max_tokens=4096, temperature=0.1))
                 code = self._strip_fences(code)
+        elif task_type == "rl" and plan.get("trainer_type") == "autodidactic_value":
+            code = self._autodidactic_value_script(mission_id, plan, checkpoint_dir, current_iteration)
+            logger.info("CodeGenerator: deterministic autodidactic_value script for %s", mission_id)
         else:
             messages = [
                 Message(role="system", content=system_prompt),
@@ -3440,6 +3545,12 @@ class CodeGenerator:
                 "trainer_type": plan.get("trainer_type", ""),
                 "eval_lookahead": _eval_lookahead if _eval_lookahead in (1, 2) else 0,
             }
+            if train_cfg["trainer_type"] == "autodidactic_value":
+                # Goal eval and play read these to run beam search with value_net.pt.
+                _ad = _autodidactic_settings(_load_recipe_for_env(_env_id, _algo, plan.get("recipe")))
+                train_cfg["eval_search"] = "beam"
+                train_cfg["beam_width"] = int(_ad["beam_width"])
+                train_cfg["beam_max_steps"] = int(_ad["beam_max_steps"])
             with open(config_path, "w") as f:
                 _json.dump(train_cfg, f)
             logger.info("CodeGenerator: wrote train_config.json algorithm=%s env_kwargs=%s trainer_type=%s",

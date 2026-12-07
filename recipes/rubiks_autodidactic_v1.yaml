@@ -1,0 +1,35 @@
+name: rubiks_autodidactic_v1
+version: "1.0.0"
+created_at: "2026-12-06"
+task_type: rl
+gym_id: gymnasium:RubiksCube-v0
+learner_id: autodidactic_value
+domain: RubiksCube
+env_id: RubiksCube-v0
+algorithm: PPO
+trainer_type: autodidactic_value
+
+description: >
+  Stage-2 value-net trainer for RubiksCube-v0. No policy gradient: a value net
+  is regressed on backward scrambles (label = walk length from solved), then
+  goal eval and play solve by beam search over that net. The algorithm field is
+  PPO only so the named-recipe match in codegen accepts it.
+
+target_metric:
+  solve_rate: 0.5
+
+metric_ceiling:
+  solve_rate: 1.0
+
+# Goal-metric eval runs beam search at env_kwargs.scramble_moves.
+env_kwargs:
+  scramble_moves: 10
+  max_steps: 100
+
+autodidactic:
+  max_depth: 12
+  samples: 300000
+  epochs: 10
+  seed: 0
+  beam_width: 256
+  beam_max_steps: 12

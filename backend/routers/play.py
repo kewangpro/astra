@@ -259,6 +259,10 @@ def _run_episode(model, env, lookahead: int = 0) -> tuple[list[dict], float]:
     done = False
     truncated = False
     base_env = env.unwrapped
+    from envs.rubiks_search import BeamPlayer
+    is_beam = isinstance(model, BeamPlayer)
+    if is_beam:
+        model.reset()
     is_tetris = hasattr(base_env, "_lines_cleared_episode")
     is_snake = hasattr(base_env, "_snake")
     is_2048 = hasattr(base_env, "_max_tile")
@@ -331,7 +335,9 @@ def _run_episode(model, env, lookahead: int = 0) -> tuple[list[dict], float]:
         except Exception:
             pass
 
-        if lookahead and is_rubiks and hasattr(base_env, "lookahead_action"):
+        if is_beam:
+            action = int(model.next_action(base_env._cube))
+        elif lookahead and is_rubiks and hasattr(base_env, "lookahead_action"):
             action = int(base_env.lookahead_action(lookahead))
         else:
             action, _ = model.predict(obs, deterministic=True)
@@ -477,6 +483,19 @@ async def _stream_play(
             register_for_env_id(resolved_env_id)
 
             env = gym.make(resolved_env_id, **env_kwargs)
+
+            # Stage-2 autodidactic value net: play by beam search over the value net.
+            _tt_file = os.path.join(ckpt_dir, "trainer_type.txt")
+            if os.path.exists(_tt_file) and open(_tt_file).read().strip() == "autodidactic_value":
+                import torch
+                from envs.rubiks_search import BeamPlayer, make_value_net
+                _net = make_value_net()
+                _net.load_state_dict(torch.load(os.path.join(ckpt_dir, "value_net.pt"), map_location="cpu"))
+                _net.eval()
+                _cfg_bw = int(cfg.get("beam_width", 256))
+                _cfg_ms = int(cfg.get("beam_max_steps", 12))
+                logger.info("play_ws: beam-search player for %s env=%s", log_id, resolved_env_id)
+                return BeamPlayer.from_net(_net, beam_width=_cfg_bw, max_steps=_cfg_ms), env, False, 0
 
             # Detect actor_critic / lookahead_dqn / lookahead_ppo / lookahead_a2c
             # PyTorch model — all share the same ActorCriticNet checkpoint shape.

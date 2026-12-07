@@ -94,7 +94,7 @@ def train_value_net(
             loss = loss_fn(model(x[idx]), y[idx])
             loss.backward()
             opt.step()
-            total += float(loss) * idx.numel()
+            total += float(loss.detach()) * idx.numel()
         if log is not None:
             log(f"value net epoch {ep + 1}/{epochs} mse={total / n:.3f}")
     model.eval()
@@ -164,3 +164,33 @@ def beam_solve_rate(
         ok, _ = beam_solve(env._cube, value_fn, beam_width=beam_width, max_steps=max_steps)
         solved_count += int(ok)
     return solved_count / episodes
+
+
+class BeamPlayer:
+    """Play adapter for the play endpoint: one turn per call, from a beam solve.
+
+    The first call of each episode runs beam search from the live cube and
+    caches the solution path; later calls pop its turns. ``reset()`` clears the
+    cache at the start of an episode.
+    """
+
+    def __init__(self, value_fn, beam_width: int = 256, max_steps: int = 12):
+        self.value_fn = value_fn
+        self.beam_width = int(beam_width)
+        self.max_steps = int(max_steps)
+        self.path: list[int] | None = None
+
+    @classmethod
+    def from_net(cls, net, beam_width: int = 256, max_steps: int = 12) -> "BeamPlayer":
+        return cls(value_fn_from_model(net), beam_width=beam_width, max_steps=max_steps)
+
+    def reset(self) -> None:
+        self.path = None
+
+    def next_action(self, cube: np.ndarray) -> int:
+        if self.path is None:
+            _ok, path = beam_solve(
+                cube, self.value_fn, beam_width=self.beam_width, max_steps=self.max_steps,
+            )
+            self.path = list(path)
+        return self.path.pop(0) if self.path else 0
