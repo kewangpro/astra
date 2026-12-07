@@ -230,7 +230,9 @@ class RubiksCubeEnv(gym.Env):
         return self._distance(c)
 
     def _is_solved(self) -> bool:
-        return self._heuristic() == 0
+        # Sticker count, as the plan specifies for the solved check. It is zero
+        # exactly when the cube is solved, the same as cubie_mismatch.
+        return int(np.sum(self._cube != solved_cube())) == 0
 
     def _get_obs(self) -> np.ndarray:
         return (self._cube.astype(np.float32) / 5.0).clip(0.0, 1.0)

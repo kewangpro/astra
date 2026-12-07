@@ -83,6 +83,25 @@ def test_distance_shaping_positive_on_progress():
     assert r2 > 0
 
 
+def test_cubie_shaping_reward_sign_matches_progress():
+    e = RubiksCubeEnv(
+        scramble_moves=0,
+        max_steps=20,
+        step_penalty=0.0,
+        distance_weight=1.0,
+        solve_bonus=0.0,
+        shaping="cubie",
+    )
+    e.reset(seed=0)
+    # Turn 0 moves away from solved: cubie distance grows, reward is negative.
+    _, r1, _, _, info1 = e.step(0)
+    assert info1["heuristic"] > 0
+    assert r1 < 0
+    # Turn 1 undoes it: cubie distance returns to 0, reward is positive.
+    _, r2, _, _, info2 = e.step(1)
+    assert info2["heuristic"] == 0
+    assert r2 > 0
+
 def test_viewer_faces_shape():
     e = RubiksCubeEnv(scramble_moves=2)
     e.reset(seed=0)
