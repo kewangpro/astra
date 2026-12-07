@@ -367,3 +367,65 @@ def test_lookahead_rejects_bad_depth():
     e = RubiksCubeEnv(scramble_moves=0, max_steps=50)
     with pytest.raises(ValueError):
         e.lookahead_action(3)
+
+
+def test_action_names_follow_face_order():
+    from envs.rubiks_cube_env import FACE_NAMES
+
+    assert len(ACTION_NAMES) == 12
+    for a, name in enumerate(ACTION_NAMES):
+        assert name == FACE_NAMES[a // 2] + ("'" if a % 2 else "")
+
+
+# The 3D viewer (frontend/src/components/hud/RubiksCube3D.tsx) places each sticker by a
+# cubie cell and animates a turn by rotating the cubies of one layer about one axis. These
+# tables mirror the viewer's, so a change to either side that breaks the animation fails here.
+_VIEWER_NORMAL = {0: (0, -1, 0), 1: (0, 1, 0), 2: (0, 0, 1), 3: (0, 0, -1), 4: (-1, 0, 0), 5: (1, 0, 0)}
+_VIEWER_LAYER = {
+    0: lambda c: c[1] == 1, 1: lambda c: c[1] == -1,
+    2: lambda c: c[2] == 1, 3: lambda c: c[2] == -1,
+    4: lambda c: c[0] == -1, 5: lambda c: c[0] == 1,
+}
+# Clockwise-as-seen-from-outside rotation per face: (CSS axis, degrees).
+_VIEWER_CW = {0: ("y", -90), 1: ("y", 90), 2: ("z", 90), 3: ("z", -90), 4: ("x", -90), 5: ("x", 90)}
+
+
+def _viewer_cell(face: int, i: int) -> tuple[int, int, int]:
+    r, c = divmod(i, 3)
+    return {
+        0: (c - 1, 1, r - 1), 1: (c - 1, -1, 1 - r), 2: (c - 1, 1 - r, 1),
+        3: (1 - c, 1 - r, -1), 4: (-1, 1 - r, c - 1), 5: (1, 1 - r, 1 - c),
+    }[face]
+
+
+def _viewer_rotate(v, axis: str, deg: int):
+    t = np.radians(deg)
+    c, s = int(round(np.cos(t))), int(round(np.sin(t)))
+    x, y, z = v
+    if axis == "x":
+        return (x, c * y - s * z, s * y + c * z)
+    if axis == "y":
+        return (c * x + s * z, y, -s * x + c * z)
+    return (c * x - s * y, s * x + c * y, z)
+
+
+def test_viewer_layer_rotation_matches_engine_for_every_move():
+    slot_of = {}
+    for f in range(6):
+        for i in range(9):
+            x, y, z = _viewer_cell(f, i)
+            slot_of[((x, -y, z), _VIEWER_NORMAL[f])] = f * 9 + i
+    assert len(slot_of) == 54
+    for a in range(12):
+        face, ccw = a // 2, a % 2
+        axis, deg = _VIEWER_CW[face]
+        deg = -deg if ccw else deg
+        old = np.arange(54, dtype=np.int32)
+        predicted = old.copy()
+        for (pos, normal), s in slot_of.items():
+            if _VIEWER_LAYER[face]((pos[0], -pos[1], pos[2])):
+                moved = (_viewer_rotate(pos, axis, deg), _viewer_rotate(normal, axis, deg))
+                predicted[slot_of[moved]] = old[s]
+        engine = old.copy()
+        _apply_move(engine, a)
+        assert np.array_equal(predicted, engine), ACTION_NAMES[a]

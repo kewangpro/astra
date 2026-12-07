@@ -187,6 +187,20 @@ class BeamPlayer:
     def reset(self) -> None:
         self.path = None
 
+    def move_scores(self, cube: np.ndarray) -> np.ndarray:
+        """Predicted moves-to-solve after each of the 12 turns (0 when a turn solves it)."""
+        solved = solved_cube()
+        children = []
+        for a in range(12):
+            c = cube.copy()
+            _apply_move(c, a)
+            children.append(c)
+        depths = np.asarray(self.value_fn(np.stack(children)), dtype=np.float64)
+        for a, c in enumerate(children):
+            if np.array_equal(c, solved):
+                depths[a] = 0.0
+        return depths
+
     def next_action(self, cube: np.ndarray) -> int:
         if self.path is None:
             _ok, path = beam_solve(

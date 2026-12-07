@@ -20,6 +20,7 @@ logger = get_logger(__name__)
 COLLECTION_NAME = "lessons_learned"
 _client: chromadb.ClientAPI | None = None
 _model: SentenceTransformer | None = None
+_model_load_failed: bool = False
 
 
 def _get_client() -> chromadb.ClientAPI:
@@ -32,11 +33,27 @@ def _get_client() -> chromadb.ClientAPI:
     return _client
 
 
+def _load_sentence_transformer(model_name: str = "all-MiniLM-L6-v2") -> SentenceTransformer:
+    """Prefer the local HuggingFace cache so offline / firewalled / sandboxed
+    hosts do not stall in huggingface_hub's retry backoff when cached."""
+    try:
+        return SentenceTransformer(model_name, device="cpu", local_files_only=True)
+    except Exception:
+        return SentenceTransformer(model_name, device="cpu")
+
+
 def _get_embedding_model() -> SentenceTransformer:
-    global _model
-    if _model is None:
-        logger.info("Loading embedding model (all-MiniLM-L6-v2 on CPU)...")
-        _model = SentenceTransformer("all-MiniLM-L6-v2", device="cpu")
+    global _model, _model_load_failed
+    if _model is not None:
+        return _model
+    if _model_load_failed:
+        raise RuntimeError("Embedding model all-MiniLM-L6-v2 is unavailable")
+    logger.info("Loading embedding model (all-MiniLM-L6-v2 on CPU)...")
+    try:
+        _model = _load_sentence_transformer("all-MiniLM-L6-v2")
+    except Exception:
+        _model_load_failed = True
+        raise
     return _model
 
 

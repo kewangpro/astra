@@ -284,7 +284,8 @@ def _run_episode(model, env, lookahead: int = 0) -> tuple[list[dict], float]:
     elif is_2048:
         action_names = ["UP", "DOWN", "LEFT", "RIGHT"]
     elif is_rubiks:
-        action_names = ["U", "U'", "D", "D'", "L", "L'", "R", "R'", "F", "F'", "B", "B'"]
+        from envs.rubiks_cube_env import ACTION_NAMES as _RUBIKS_ACTION_NAMES
+        action_names = list(_RUBIKS_ACTION_NAMES)
     elif hasattr(base_env, "_bricks"):  # MinAtar Breakout
         action_names = ["NOOP", "LEFT", "RIGHT"]
     elif hasattr(base_env, "_alien_dir"):  # MinAtar Space Invaders
@@ -311,7 +312,18 @@ def _run_episode(model, env, lookahead: int = 0) -> tuple[list[dict], float]:
         probs = None
         q_arr = None
         try:
-            if hasattr(model, "q_net"):
+            if is_beam:
+                # Score = negative predicted moves-to-solve after each turn; the beam's
+                # chosen turn can differ from the one-ply best.
+                q_arr = -model.move_scores(base_env._cube)
+                exp_q = np.exp(q_arr - np.max(q_arr))
+                probs = exp_q / np.sum(exp_q)
+                entropy = float(-np.sum(probs * np.log(np.clip(probs, 1e-8, 1.0))))
+                for idx, val in enumerate(q_arr):
+                    name = action_names[idx] if idx < len(action_names) else str(idx)
+                    q_vals[name] = round(float(val), 2)
+                    action_probs[name] = round(float(probs[idx]), 3)
+            elif hasattr(model, "q_net"):
                 with torch.no_grad():
                     obs_t = torch.tensor(obs, dtype=torch.float32).unsqueeze(0).to(model.device)
                     q_arr = np.atleast_1d(model.q_net(obs_t).squeeze().cpu().numpy())
@@ -362,6 +374,9 @@ def _run_episode(model, env, lookahead: int = 0) -> tuple[list[dict], float]:
 
         chosen_name = action_names[act_int] if act_int < len(action_names) else str(act_int)
 
+        # The Rubik's viewer animates the turn, so it needs the cube as it was before this move.
+        prev_faces = base_env.get_viewer_faces() if is_rubiks else None
+
         obs, reward, done, truncated, info = env.step(act_int)
         episode_reward += float(reward)
         step += 1
@@ -396,6 +411,8 @@ def _run_episode(model, env, lookahead: int = 0) -> tuple[list[dict], float]:
         }
         if is_rubiks:
             frame["faces"] = base_env.get_viewer_faces()
+            frame["prev_faces"] = prev_faces
+            frame["move"] = act_int
             frame["heuristic"] = int(base_env._heuristic())
             frame["solved"] = int(base_env._is_solved())
             frame["scramble_moves"] = int(getattr(base_env, "_scramble_applied", 0))

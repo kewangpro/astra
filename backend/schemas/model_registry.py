@@ -20,6 +20,7 @@ class ModelRecordCreate(BaseModel):
 
 class ModelRecordUpdate(BaseModel):
     name: Optional[str] = None
+    architecture: Optional[str] = None
     weights_path: Optional[str] = None
     checkpoint_path: Optional[str] = None
     best_metric_name: Optional[str] = None

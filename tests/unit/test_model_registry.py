@@ -486,6 +486,53 @@ async def test_auto_sync_skips_deleted_mission_dir(tmp_path, monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_deleted_model_is_not_resynced_until_a_newer_checkpoint(tmp_path, monkeypatch):
+    import json
+    import os
+    from backend.config import settings
+    from backend.routers import registry
+
+    monkeypatch.setattr(settings, "data_path", str(tmp_path))
+    mid = "deadbeef-0000-0000-0000-000000000002"
+    ckpt = tmp_path / "missions" / mid / "checkpoints"
+    ckpt.mkdir(parents=True)
+    (ckpt / "train_config.json").write_text(json.dumps({"env_id": "RubiksCube-v0", "algorithm": "PPO"}))
+    model_path = ckpt / "best_model.zip"
+    model_path.write_bytes(b"zip")
+    monkeypatch.setattr(registry, "_alive_mission_ids", AsyncMock(return_value={mid}))
+
+    record = MagicMock()
+    record.checkpoint_path = str(model_path)
+    record.weights_path = None
+    del_db = AsyncMock()
+    del_db.get = AsyncMock(return_value=record)
+    await registry.delete_model_record("m1", db=del_db)
+    del_db.delete.assert_awaited_once_with(record)
+
+    def _sync_db():
+        db = AsyncMock()
+        empty = MagicMock()
+        empty.all = MagicMock(return_value=[])
+        result = MagicMock()
+        result.scalars = MagicMock(return_value=empty)
+        db.execute = AsyncMock(return_value=result)
+        db.add = MagicMock()
+        return db
+
+    db = _sync_db()
+    await registry._auto_sync_disk_checkpoints(db)
+    db.add.assert_not_called()
+
+    # A retrain writes a newer checkpoint, which should be registered again.
+    marker = str(model_path) + registry._DELETED_SUFFIX
+    old = os.path.getmtime(marker) - 10
+    os.utime(marker, (old, old))
+    db = _sync_db()
+    await registry._auto_sync_disk_checkpoints(db)
+    db.add.assert_called_once()
+
+
+@pytest.mark.asyncio
 async def test_prune_orphan_model_records():
     from backend.routers.registry import _prune_orphan_model_records
 

@@ -10,9 +10,9 @@ from gymnasium import spaces
 # Face indices / solved colors: U D F B L R
 U, D, F, B, L, R = 0, 1, 2, 3, 4, 5
 FACE_NAMES = ("U", "D", "F", "B", "L", "R")
-ACTION_NAMES = (
-    "U", "U'", "D", "D'", "L", "L'", "R", "R'", "F", "F'", "B", "B'",
-)
+# Action a is face a // 2 (order U D F B L R), clockwise when a is even and
+# counter-clockwise when odd, so the names follow FACE_NAMES.
+ACTION_NAMES = tuple(f"{name}{suffix}" for name in FACE_NAMES for suffix in ("", "'"))
 
 
 def _face_idx(face: int, i: int) -> int:
@@ -148,7 +148,7 @@ class RubiksCubeEnv(gym.Env):
     """
     3×3 Rubik's Cube.
 
-    Actions (Discrete 12): U U' D D' L L' R R' F F' B B'
+    Actions (Discrete 12): U U' D D' F F' B B' L L' R R' (2 * face + direction)
     Observation: Box(54,) sticker colors / 5.0 in [0, 1]
     Reward: step_penalty + distance_weight * (prev_h - h) + solve_bonus on solve
     """

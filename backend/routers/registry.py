@@ -4,6 +4,7 @@ import asyncio
 import glob
 import json
 import os
+from datetime import datetime, timezone
 from typing import Optional, List
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy import select
@@ -206,6 +207,29 @@ async def create_model_record(payload: ModelRecordCreate, db: AsyncSession = Dep
     return record
 
 
+_DELETED_SUFFIX = ".registry_deleted"
+
+
+def _deleted_from_registry(ckpt_path: str) -> bool:
+    """True when the record for this checkpoint was deleted and no newer checkpoint was written since."""
+    marker = ckpt_path + _DELETED_SUFFIX
+    try:
+        return os.path.getmtime(marker) >= os.path.getmtime(ckpt_path)
+    except OSError:
+        return False
+
+
+def _mark_deleted_from_registry(ckpt_path: Optional[str]) -> None:
+    p = canonical_checkpoint_path(ckpt_path) if ckpt_path else None
+    if not p or not os.path.exists(p):
+        return
+    try:
+        with open(p + _DELETED_SUFFIX, "w") as f:
+            f.write(datetime.now(timezone.utc).isoformat())
+    except OSError as e:
+        logger.warning("Could not mark %s as deleted from the registry: %s", p, e)
+
+
 async def _auto_sync_disk_checkpoints(db: AsyncSession) -> None:
     """Scan data/missions for trained checkpoints and ensure they exist in ModelRecord.
 
@@ -246,7 +270,7 @@ async def _auto_sync_disk_checkpoints(db: AsyncSession) -> None:
 
             for fn in ("best_model.zip", "best_model.pth"):
                 p = canonical_checkpoint_path(os.path.join(ckpt_dir, fn))
-                if p and os.path.exists(p) and p not in existing_paths:
+                if p and os.path.exists(p) and p not in existing_paths and not _deleted_from_registry(p):
                     score = None
                     metric_name = "task_success" if "agent" in env_id.lower() else "mean_reward"
                     score_file = os.path.join(ckpt_dir, "best_score.txt")
@@ -378,6 +402,8 @@ async def delete_model_record(model_id: str, db: AsyncSession = Depends(get_db))
     record = await db.get(ModelRecord, model_id)
     if not record:
         raise HTTPException(status_code=404, detail="Model record not found")
+    # Auto-sync re-registers checkpoints of live missions, so leave a marker it honors.
+    _mark_deleted_from_registry(record.checkpoint_path or record.weights_path)
     await db.delete(record)
     await db.commit()
 

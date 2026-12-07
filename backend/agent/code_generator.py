@@ -3306,22 +3306,25 @@ class CodeGenerator:
             )
             os.makedirs(checkpoint_dir, exist_ok=True)
 
-        system_prompt = _BASE_SYSTEM.format(
-            api_url=f"http://{settings.telemetry_host}:{settings.api_port}",
-            mission_id=mission_id,
-            checkpoint_dir=checkpoint_dir,
-        )
-
-        # Inject lessons learned from prior code generation failures
-        lessons = self._query_lessons(plan)
-        if lessons:
-            lesson_block = "\n".join(f"- {l}" for l in lessons)
-            system_prompt += f"\n\nLessons learned from prior failures (avoid repeating these):\n{lesson_block}"
-
-        user_prompt = self._build_user_prompt(
-            task_type, mission_id, plan, checkpoint_dir, current_iteration,
-            warm_start_adapter=warm_start_adapter,
-        )
+        def _llm_messages() -> list[Message]:
+            system_prompt = _BASE_SYSTEM.format(
+                api_url=f"http://{settings.telemetry_host}:{settings.api_port}",
+                mission_id=mission_id,
+                checkpoint_dir=checkpoint_dir,
+            )
+            # Inject lessons learned from prior code generation failures
+            lessons = self._query_lessons(plan)
+            if lessons:
+                lesson_block = "\n".join(f"- {l}" for l in lessons)
+                system_prompt += f"\n\nLessons learned from prior failures (avoid repeating these):\n{lesson_block}"
+            user_prompt = self._build_user_prompt(
+                task_type, mission_id, plan, checkpoint_dir, current_iteration,
+                warm_start_adapter=warm_start_adapter,
+            )
+            return [
+                Message(role="system", content=system_prompt),
+                Message(role="user", content=user_prompt),
+            ]
 
         active_task = plan.get("active_task_type", "sft") if task_type == "post-training" else task_type
         if active_task in ("embed", "rerank"):
@@ -3359,9 +3362,12 @@ class CodeGenerator:
                 )
             )
         elif active_task == "rlcd":
-            # Canned wrapper. _build_user_prompt already formatted it from the
-            # recipe; do not ask the coder model to reimplement the readout.
-            code = user_prompt
+            # Canned wrapper. _build_user_prompt formats it from the recipe;
+            # do not ask the coder model to reimplement the readout.
+            code = self._build_user_prompt(
+                task_type, mission_id, plan, checkpoint_dir, current_iteration,
+                warm_start_adapter=warm_start_adapter,
+            )
         elif active_task == "grpo":
             # Canned facade wrapper — LLM previously imported astrarl before
             # sys.path/chdir and invented astragym.make("gymnasium:None").
@@ -3439,21 +3445,13 @@ class CodeGenerator:
             if settings.sandbox_host:
                 code = _STAR_REMOTE_WRAPPER.format(**star_ctx)
             else:
-                messages = [
-                    Message(role="system", content=system_prompt),
-                    Message(role="user", content=user_prompt),
-                ]
-                code = await self._provider.generate(messages, GenerationConfig(max_tokens=4096, temperature=0.1))
+                code = await self._provider.generate(_llm_messages(), GenerationConfig(max_tokens=4096, temperature=0.1))
                 code = self._strip_fences(code)
         elif task_type == "rl" and plan.get("trainer_type") == "autodidactic_value":
             code = self._autodidactic_value_script(mission_id, plan, checkpoint_dir, current_iteration)
             logger.info("CodeGenerator: deterministic autodidactic_value script for %s", mission_id)
         else:
-            messages = [
-                Message(role="system", content=system_prompt),
-                Message(role="user", content=user_prompt),
-            ]
-            code = await self._provider.generate(messages, GenerationConfig(max_tokens=4096, temperature=0.1))
+            code = await self._provider.generate(_llm_messages(), GenerationConfig(max_tokens=4096, temperature=0.1))
             code = self._strip_fences(code)
             if task_type == "rl":
                 code = self._patch_undefined_logger(code)

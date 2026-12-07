@@ -40,8 +40,9 @@ from unittest.mock import AsyncMock
 
 
 @pytest.mark.asyncio
-async def test_code_generator_2048_lookahead():
+async def test_code_generator_2048_lookahead(tmp_path, monkeypatch):
     """CodeGenerator produces specialized Lookahead DQN script for Game2048-v0."""
+    monkeypatch.setattr("backend.config.settings.data_path", str(tmp_path))
     provider = AsyncMock()
     provider.generate = AsyncMock(return_value="print('generated')")
     gen = CodeGenerator(provider=provider)

@@ -115,6 +115,35 @@ def test_beam_player_reset_clears_cached_path():
     assert player.path is None
 
 
+def test_beam_player_move_scores_rank_the_solving_turn_best():
+    from envs.rubiks_search import BeamPlayer
+
+    c = solved_cube()
+    _apply_move(c, 4)  # F; F' (5) solves it
+    scores = BeamPlayer(_sticker_distance_fn).move_scores(c)
+    assert scores.shape == (12,)
+    assert scores[5] == 0.0
+    assert int(np.argmin(scores)) == 5 and np.all(np.delete(scores, 5) > 0)
+
+
+def test_play_episode_with_beam_player_reports_move_distribution():
+    import gymnasium as gym
+    from backend.routers.play import _run_episode
+    from envs.register import register_for_env_id
+    from envs.rubiks_cube_env import ACTION_NAMES
+    from envs.rubiks_search import BeamPlayer
+
+    register_for_env_id("RubiksCube-v0")
+    env = gym.make("RubiksCube-v0", scramble_moves=2, max_steps=12)
+    frames, _ = _run_episode(BeamPlayer(_sticker_distance_fn), env)
+    assert frames
+    for f in frames:
+        assert set(f["action_probs"]) == set(ACTION_NAMES)
+        assert abs(sum(f["action_probs"].values()) - 1.0) < 0.02
+        assert set(f["q_values"]) == set(ACTION_NAMES)
+        assert f["entropy"] is not None
+
+
 def test_autodidactic_recipe_declares_trainer_and_matches_ppo_only():
     from backend.agent.code_generator import _load_named_rl_recipe
 

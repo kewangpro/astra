@@ -326,9 +326,9 @@ ends. Default values are the constructor defaults; "recipe" values are what the 
 ##### `RubiksCube-v0`
 
 - **Action space.** `Discrete(12)`: `action = 2 × face + direction`, with faces ordered U, D, F, B, L, R. Even
-  actions are clockwise quarter turns and odd actions counter-clockwise, so `a ^ 1` undoes `a`. (The `ACTION_NAMES`
-  tuple in `envs/rubiks_cube_env.py` lists a different order, L, R, F, B for actions 4–11, and is only used to label
-  test failures. Training is unaffected.)
+  actions are clockwise quarter turns and odd actions counter-clockwise, so `a ^ 1` undoes `a`. `ACTION_NAMES` in
+  `envs/rubiks_cube_env.py` follows the same order (U, U', D, D', F, F', B, B', L, L', R, R') and labels moves in
+  the play view.
 - **State.** `Box(54)`: the 54 sticker colors as `color / 5`, six faces of nine stickers in the order U, D, F, B, L, R.
   The solved cube has every sticker equal to its face index. The move counter is not part of the state.
 - **Reward.** Each turn: `step_penalty` (−0.1) + `distance_weight` (0.1) × (previous distance − new distance). The

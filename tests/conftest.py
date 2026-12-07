@@ -4,6 +4,18 @@ import os
 import uuid
 from unittest.mock import patch, MagicMock, AsyncMock
 
+# Keep Matplotlib (imported transitively by stable_baselines3) from rebuilding
+# its font cache into an ephemeral temp dir on every sandboxed / CI pytest run
+# when ~/.matplotlib is not writable (~15s penalty on first SB3 import).
+if "MPLCONFIGDIR" not in os.environ:
+    _default_mpl = os.path.expanduser("~/.matplotlib")
+    if not (os.path.isdir(_default_mpl) and os.access(_default_mpl, os.W_OK)):
+        _mpl_cache = os.path.abspath(
+            os.path.join(os.path.dirname(__file__), "..", ".pytest_cache", "matplotlib")
+        )
+        os.makedirs(_mpl_cache, exist_ok=True)
+        os.environ["MPLCONFIGDIR"] = _mpl_cache
+
 try:
     import accelerate
     import accelerate.big_modeling
@@ -35,6 +47,21 @@ def _ensure_ensemble_product_recipes():
     )
     if os.path.isdir(pack):
         settings.product_recipes = f"ensemble:{pack}"
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _isolate_chroma_path(tmp_path_factory):
+    """Redirect ChromaDB vector stores away from live ./data/chroma_db during tests."""
+    from backend.services import recipe_library, vector_memory
+
+    orig = settings.chroma_path
+    settings.chroma_path = str(tmp_path_factory.mktemp("chroma_db"))
+    vector_memory._client = None
+    recipe_library._client = None
+    yield
+    vector_memory._client = None
+    recipe_library._client = None
+    settings.chroma_path = orig
 
 
 @pytest_asyncio.fixture

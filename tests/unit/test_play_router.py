@@ -330,12 +330,40 @@ def test_run_episode_rubiks_faces_and_actions():
     env.reset(seed=0)
     frames, _reward = _run_episode(MockRubiksModel(), env)
     assert len(frames) > 0
-    assert frames[0]["selected_action"] in (
-        "U", "U'", "D", "D'", "L", "L'", "R", "R'", "F", "F'", "B", "B'",
-    )
+    assert frames[0]["selected_action"] == "U"
     assert "faces" in frames[0]
     assert len(frames[0]["faces"]) == 6
     assert len(frames[0]["grid"]) == 54
     assert "heuristic" in frames[0]
+
+
+def test_run_episode_rubiks_frames_carry_move_and_prev_faces():
+    """Each Rubik's frame names the move and the cube before it, so the viewer can animate the turn."""
+    import numpy as np
+    from backend.routers.play import _run_episode
+    from envs.rubiks_cube_env import ACTION_NAMES, RubiksCubeEnv, _apply_move
+
+    class Cycle:
+        device = "cpu"
+
+        def __init__(self):
+            self.n = 0
+
+        def predict(self, obs, deterministic=True):
+            a = (4, 8, 2)[self.n % 3]  # F, L, D
+            self.n += 1
+            return a, None
+
+    env = RubiksCubeEnv(scramble_moves=2, max_steps=4, distance_weight=0.0)
+    frames, _reward = _run_episode(Cycle(), env)
+    assert len(frames) >= 3
+    for f in frames:
+        assert f["selected_action"] == ACTION_NAMES[f["move"]]
+        flat_prev = np.array([c for face in f["prev_faces"] for c in face], dtype=np.int32)
+        _apply_move(flat_prev, f["move"])
+        assert flat_prev.tolist() == [c for face in f["faces"] for c in face]
+    assert [f["selected_action"] for f in frames[:3]] == ["F", "L", "D"]
+    for prev, nxt in zip(frames, frames[1:]):
+        assert nxt["prev_faces"] == prev["faces"]
 
 

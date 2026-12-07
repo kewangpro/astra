@@ -3,37 +3,17 @@
 import { useEffect, useRef, useState, useCallback } from "react";
 import { PolicyInspector, PolicyTelemetry } from "./PolicyInspector";
 import { policyPlayUrl } from "@/lib/playWs";
+import { RubiksCube3D, MOVE_NAMES } from "./RubiksCube3D";
+import type { CubeTurn } from "./RubiksCube3D";
 
-const FACE_COLORS = [
-  "#f8fafc", // U white
-  "#eab308", // D yellow
-  "#22c55e", // F green
-  "#3b82f6", // B blue
-  "#f97316", // L orange
-  "#ef4444", // R red
-];
-
-const CELL = 22;
-const GAP = 2;
-const FACE = 3 * CELL + 2 * GAP;
-const PAD = 12;
-const CANVAS_W = PAD * 2 + FACE * 4 + GAP * 3;
-const CANVAS_H = PAD * 2 + FACE * 3 + GAP * 2;
-
-// Net layout positions (col, row) for U D F B L R
-const FACE_POS: Record<number, [number, number]> = {
-  0: [1, 0], // U
-  1: [1, 2], // D
-  2: [1, 1], // F
-  3: [3, 1], // B
-  4: [0, 1], // L
-  5: [2, 1], // R
-};
+const SOLVED_FACES: number[][] = Array.from({ length: 6 }, (_, f) => Array(9).fill(f));
 
 interface Frame {
   type: "frame" | "episode_end" | "error";
   grid?: number[];
   faces?: number[][];
+  prev_faces?: number[][];
+  move?: number;
   episode?: number;
   step?: number;
   episode_reward?: number;
@@ -54,45 +34,6 @@ function facesFromGrid(grid: number[]): number[][] {
   return out;
 }
 
-function drawCube(
-  ctx: CanvasRenderingContext2D,
-  faces: number[][],
-  solved: boolean,
-) {
-  ctx.fillStyle = "#0f172a";
-  ctx.fillRect(0, 0, CANVAS_W, CANVAS_H);
-
-  for (let f = 0; f < 6; f++) {
-    const [fc, fr] = FACE_POS[f];
-    const ox = PAD + fc * (FACE + GAP);
-    const oy = PAD + fr * (FACE + GAP);
-    const stickers = faces[f] || new Array(9).fill(f);
-    for (let i = 0; i < 9; i++) {
-      const r = Math.floor(i / 3);
-      const c = i % 3;
-      const x = ox + c * (CELL + GAP);
-      const y = oy + r * (CELL + GAP);
-      const color = FACE_COLORS[stickers[i] ?? f] ?? "#64748b";
-      ctx.fillStyle = color;
-      ctx.beginPath();
-      ctx.roundRect(x, y, CELL, CELL, 3);
-      ctx.fill();
-      ctx.strokeStyle = "rgba(15,23,42,0.55)";
-      ctx.strokeRect(x + 0.5, y + 0.5, CELL - 1, CELL - 1);
-    }
-  }
-
-  if (solved) {
-    ctx.fillStyle = "rgba(16, 185, 129, 0.18)";
-    ctx.fillRect(0, 0, CANVAS_W, CANVAS_H);
-    ctx.fillStyle = "#34d399";
-    ctx.font = "bold 18px ui-sans-serif, system-ui, sans-serif";
-    ctx.textAlign = "center";
-    ctx.textBaseline = "middle";
-    ctx.fillText("SOLVED", CANVAS_W / 2, CANVAS_H / 2);
-  }
-}
-
 interface Props {
   missionId?: string;
   modelId?: string;
@@ -100,9 +41,13 @@ interface Props {
 }
 
 export function RubiksPlayer({ missionId, modelId, envId = "RubiksCube-v0" }: Props) {
-  const canvasRef = useRef<HTMLCanvasElement>(null);
   const wsRef = useRef<WebSocket | null>(null);
+  const turnSeq = useRef(0);
 
+  const [faces, setFaces] = useState<number[][]>(SOLVED_FACES);
+  const [turn, setTurn] = useState<CubeTurn | null>(null);
+  const [lastMove, setLastMove] = useState("");
+  const [playSpeed, setPlaySpeed] = useState(6);
   const [playing, setPlaying] = useState(false);
   const [episode, setEpisode] = useState(0);
   const [step, setStep] = useState(0);
@@ -126,6 +71,7 @@ export function RubiksPlayer({ missionId, modelId, envId = "RubiksCube-v0" }: Pr
     if (wsRef.current) return;
     setError(null);
     setLoading(true);
+    setPlaySpeed(speed);
 
     const ws = new WebSocket(policyPlayUrl({ modelId, missionId }, envId, speed));
     wsRef.current = ws;
@@ -138,12 +84,18 @@ export function RubiksPlayer({ missionId, modelId, envId = "RubiksCube-v0" }: Pr
     ws.onmessage = (e) => {
       const frame: Frame = JSON.parse(e.data as string);
       if (frame.type === "frame") {
-        const faces =
+        const nextFaces =
           frame.faces ??
           (frame.grid && frame.grid.length >= 54 ? facesFromGrid(frame.grid) : []);
         const isSolved = Boolean(frame.solved) || Boolean(frame.done && frame.heuristic === 0);
-        const ctx = canvasRef.current?.getContext("2d");
-        if (ctx && faces.length === 6) drawCube(ctx, faces, isSolved);
+        if (nextFaces.length === 6) setFaces(nextFaces);
+        if (frame.prev_faces?.length === 6 && typeof frame.move === "number") {
+          setTurn({ id: ++turnSeq.current, move: frame.move, from: frame.prev_faces });
+          setLastMove(MOVE_NAMES[frame.move] ?? frame.selected_action ?? "");
+        } else {
+          setTurn(null);
+          setLastMove(frame.selected_action ?? "");
+        }
 
         if (frame.step !== undefined) setStep(frame.step);
         if (frame.episode) setEpisode(frame.episode);
@@ -177,18 +129,10 @@ export function RubiksPlayer({ missionId, modelId, envId = "RubiksCube-v0" }: Pr
     };
   }, [missionId, modelId, envId, speed, stop]);
 
-  useEffect(() => {
-    const ctx = canvasRef.current?.getContext("2d");
-    if (ctx) {
-      drawCube(
-        ctx,
-        Array.from({ length: 6 }, (_, f) => Array(9).fill(f)),
-        false,
-      );
-    }
-  }, []);
-
   useEffect(() => () => { wsRef.current?.close(); }, []);
+
+  // Finish each turn a little before the next frame arrives (frames come every 1000 / fps ms).
+  const turnMs = Math.min(450, Math.max(40, Math.round(850 / playSpeed)));
 
   return (
     <div className="bg-[#1e293b] border border-[rgba(20,184,166,0.15)] rounded-lg p-5 space-y-4">
@@ -233,12 +177,7 @@ export function RubiksPlayer({ missionId, modelId, envId = "RubiksCube-v0" }: Pr
       </div>
 
       <div className="flex flex-col md:flex-row items-center justify-center gap-6 my-1">
-        <canvas
-          ref={canvasRef}
-          width={CANVAS_W}
-          height={CANVAS_H}
-          className="rounded-lg shadow-inner bg-[#0f172a] border border-[rgba(20,184,166,0.12)]"
-        />
+        <RubiksCube3D faces={faces} turn={turn} turnMs={turnMs} solved={solved} />
 
         <div className="flex flex-col gap-3.5 w-full md:w-44 shrink-0">
           {error && (
@@ -283,6 +222,10 @@ export function RubiksPlayer({ missionId, modelId, envId = "RubiksCube-v0" }: Pr
             <div className="flex justify-between">
               <span>Actions:</span>
               <span className="font-mono text-[#94a3b8]">12</span>
+            </div>
+            <div className="flex justify-between">
+              <span>Move:</span>
+              <span className="font-mono text-[#94a3b8]">{lastMove || "–"}</span>
             </div>
             <div className="flex justify-between">
               <span>Step:</span>
