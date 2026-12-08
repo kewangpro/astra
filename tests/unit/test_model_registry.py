@@ -710,6 +710,7 @@ def test_rubiks_tournament_scores_solved_or_not_on_one_shared_depth(tmp_path, mo
     import stable_baselines3
     from backend.evaluator.benchmark import (
         RUBIKS_TOURNAMENT_ENV_KWARGS,
+        _rubiks_tournament_eligible,
         run_tournament_match,
     )
 
@@ -719,7 +720,7 @@ def test_rubiks_tournament_scores_solved_or_not_on_one_shared_depth(tmp_path, mo
 
     monkeypatch.setattr(stable_baselines3.PPO, "load", classmethod(lambda cls, p: _Idle()))
     entries = []
-    for name, depth in (("easy", 3), ("hard", 10)):
+    for name, depth in (("easy", 3), ("hard", 10), ("also_hard", 10)):
         d = tmp_path / name
         d.mkdir()
         (d / "best_model.zip").write_bytes(b"x")
@@ -728,8 +729,59 @@ def test_rubiks_tournament_scores_solved_or_not_on_one_shared_depth(tmp_path, mo
         )
         entries.append({"id": name, "name": name, "path": str(d / "best_model.zip")})
 
+    assert not _rubiks_tournament_eligible(str(tmp_path / "easy" / "best_model.zip"))
+    assert _rubiks_tournament_eligible(str(tmp_path / "hard" / "best_model.zip"))
+
     res = run_tournament_match(checkpoint_entries=entries, env_id="RubiksCube-v0", n_episodes=2)
+    ids = {row["model_id"] for row in res["leaderboard"]}
+    assert "easy" not in ids
+    assert ids == {"hard", "also_hard"}
     for row in res["leaderboard"]:
         assert row["env_kwargs"]["scramble_moves"] == RUBIKS_TOURNAMENT_ENV_KWARGS["scramble_moves"]
         assert row["env_kwargs"]["max_steps"] == RUBIKS_TOURNAMENT_ENV_KWARGS["max_steps"]
         assert set(row["scores"]) <= {0.0, 1.0}
+
+
+def test_rubiks_tournament_autodidactic_eligible_regardless_of_listed_scramble(tmp_path):
+    from backend.evaluator.benchmark import _rubiks_tournament_eligible
+
+    d = tmp_path / "beam"
+    d.mkdir()
+    (d / "best_model.pth").write_bytes(b"x")
+    (d / "value_net.pt").write_bytes(b"x")
+    (d / "trainer_type.txt").write_text("autodidactic_value")
+    (d / "train_config.json").write_text(
+        '{"env_kwargs": {"scramble_moves": 3}, "trainer_type": "autodidactic_value"}'
+    )
+    assert _rubiks_tournament_eligible(str(d / "best_model.pth"))
+
+
+def test_tournament_no_champion_on_full_tie(tmp_path, monkeypatch):
+    """Identical mean + win_rate must not crown discovery-order luck."""
+    import json
+    import numpy as np
+    import stable_baselines3
+    from backend.evaluator.benchmark import run_tournament_match
+
+    class _Idle:
+        def predict(self, obs, deterministic=True):
+            return np.array(0), None
+
+    monkeypatch.setattr(stable_baselines3.PPO, "load", classmethod(lambda cls, p: _Idle()))
+    entries = []
+    for name in ("a", "b"):
+        d = tmp_path / name
+        d.mkdir()
+        (d / "best_model.zip").write_bytes(b"x")
+        (d / "train_config.json").write_text(
+            json.dumps({"env_kwargs": {"scramble_moves": 10}})
+        )
+        entries.append({"id": name, "name": name, "path": str(d / "best_model.zip")})
+
+    # Idle policy never solves → all seeds 0 for both → full tie → no champion.
+    res = run_tournament_match(checkpoint_entries=entries, env_id="RubiksCube-v0", n_episodes=4)
+    assert len(res["leaderboard"]) == 2
+    assert res["leaderboard"][0]["mean_score"] == res["leaderboard"][1]["mean_score"]
+    assert res["leaderboard"][0]["win_rate"] == res["leaderboard"][1]["win_rate"]
+    assert res["champion_id"] is None
+    assert res["leaderboard"][0]["rank"] == res["leaderboard"][1]["rank"] == 1

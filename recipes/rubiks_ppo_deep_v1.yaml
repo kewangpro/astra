@@ -12,8 +12,11 @@ description: >
   sticker observation as rubiks_ppo_v1, but the curriculum climbs to 7-move
   scrambles with a longer episode budget and more timesteps. Goal-metric eval
   uses the base env_kwargs, so scramble_moves is pinned to 7 there and
-  solve_rate measures 7-move scrambles. A 10-move variant stalled at solve_rate
-  0.05 (mission e7be76db), so depth was reduced.
+  solve_rate measures 7-move scrambles — curriculum/smoke depth, not the
+  Models-page tournament (shared scramble_moves=10; only depth>=10 policy or
+  autodidactic beam checkpoints are eligible). A 10-move PPO variant stalled
+  at solve_rate 0.05 (mission e7be76db); for depth-10 solve rate use
+  rubiks_autodidactic_v1. Pivots must not change scramble_moves.
 
 target_metric:
   solve_rate: 0.5

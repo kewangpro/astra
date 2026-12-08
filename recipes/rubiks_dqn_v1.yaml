@@ -11,7 +11,9 @@ description: >
   DQN recipe for RubiksCube-v0. Observes 54 sticker colors (scaled to [0,1]) and
   outputs Discrete(12) face turns (U/D/L/R/F/B × CW/CCW). Episodes start from an
   N-move scramble. Dense shaping uses sticker-mismatch progress plus a solve bonus.
-  Curriculum raises scramble depth once short scrambles are solved.
+  Curriculum raises scramble depth once short scrambles are solved. Goal eval is
+  at recipe scramble_moves=3 (smoke/starter); the Models tournament uses shared
+  depth 10 and only admits train scramble>=10 or autodidactic beam checkpoints.
 
 target_metric:
   solve_rate: 0.3

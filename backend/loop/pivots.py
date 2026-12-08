@@ -52,6 +52,11 @@ ESCALATION_FORCE_NOVEL = 15  # pivot count → force a never-tried architecture
 # (temp/k_collect/num_generations only) can't change training dynamics, so all
 # 80 escalations were structural no-ops with no terminal state to catch it.
 STALL_ITERS_WITHOUT_BEST = 30
+# Algorithm-locked missions (goal names PPO/DQN/…) cannot switch trainers and
+# no longer force novel net_arch (warm-start death spiral, 22e4753e). Once
+# escalation has reached reward-shaping level, stall after fewer flat goal
+# evals instead of climbing to FORCE_NOVEL + STALL_ITERS_WITHOUT_BEST.
+LOCKED_STALL_ITERS_WITHOUT_BEST = 10
 
 # After an arch/algo pivot, if the new config's best is still this much below
 # the pre-pivot best after PLATEAU_WINDOW iters, revert to the old checkpoint.
@@ -342,11 +347,19 @@ class PivotEngine:
         }
         return len(later)
 
-    def is_converged(self) -> bool:
-        """True when the search has run out of moves: escalation is already maxed
-        (pivot_count past ESCALATION_FORCE_NOVEL) and the all-time best has not
-        improved for STALL_ITERS_WITHOUT_BEST recorded iterations. The caller
-        stops the mission and keeps the best checkpoint."""
+    def is_converged(self, algorithm_locked: bool = False) -> bool:
+        """True when the search has run out of moves.
+
+        Default: escalation past ESCALATION_FORCE_NOVEL and no new all-time best
+        for STALL_ITERS_WITHOUT_BEST recorded iterations.
+
+        When ``algorithm_locked`` (goal names the trainer), arch/algo novelty is
+        unavailable — stall once reward-shaping escalation is reached and the
+        best is flat for LOCKED_STALL_ITERS_WITHOUT_BEST goal evals (22e4753e
+        burned 23 pivots on cold-start net_arch under a PPO lock).
+        """
+        if algorithm_locked and self.escalation_level() >= 3:
+            return self.iters_since_best() >= LOCKED_STALL_ITERS_WITHOUT_BEST
         if self._pivot_count < ESCALATION_FORCE_NOVEL:
             return False
         return self.iters_since_best() >= STALL_ITERS_WITHOUT_BEST

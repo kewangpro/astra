@@ -33,7 +33,6 @@ export default function ModelsPage() {
   const router = useRouter();
   const [models, setModels] = useState<ModelRecord[]>([]);
   const [selectedEnv, setSelectedEnv] = useState<string>("Snake-v0");
-  const [filterDomain, setFilterDomain] = useState<string>("all");
   const [episodes, setEpisodes] = useState<number>(5);
   const [loading, setLoading] = useState<boolean>(true);
   const [tournamentRunning, setTournamentRunning] = useState<boolean>(false);
@@ -95,14 +94,19 @@ export default function ModelsPage() {
     }
   };
 
-  const filteredModels = models.filter((m) => {
-    if (filterDomain === "all") return true;
-    if (filterDomain === "MinAtar") {
+  const modelMatchesEnv = (m: ModelRecord, envId: string) => {
+    if (isLmArena(envId)) {
       const d = m.domain.toLowerCase();
-      return d.includes("minatar") || d.includes("pacman");
+      if (envId === "routing") return d.includes("routing");
+      if (envId === "nlp") return d.includes("nlp");
+      return d.includes(envId.toLowerCase());
     }
-    return m.domain.toLowerCase().includes(filterDomain.toLowerCase());
-  });
+    return envIdFromDomain(m.domain) === envId;
+  };
+
+  const filteredModels = models.filter((m) => modelMatchesEnv(m, selectedEnv));
+  const envLabel =
+    ENV_OPTIONS.find((e) => e.id === selectedEnv)?.label ?? selectedEnv;
 
   return (
     <div className="max-w-7xl mx-auto px-6 py-8 space-y-8">
@@ -163,7 +167,12 @@ export default function ModelsPage() {
             </label>
             <select
               value={selectedEnv}
-              onChange={(e) => setSelectedEnv(e.target.value)}
+              onChange={(e) => {
+                setSelectedEnv(e.target.value);
+                setTournamentResult(null);
+                setTournamentError(null);
+                setSelectedModelIds([]);
+              }}
               className="w-full bg-[#0f172a] border border-[#334155] rounded px-3 py-2 text-xs text-[#e2e8f0] focus:outline-none focus:border-[#14b8a6]"
             >
               {ENV_OPTIONS.map((env) => (
@@ -228,23 +237,35 @@ export default function ModelsPage() {
               <span className="text-xs uppercase tracking-widest text-[#94a3b8]">
                 Leaderboard Results ({tournamentResult.env_id} · {tournamentResult.episodes} episodes)
               </span>
-              {tournamentResult.champion_id && (
+              {tournamentResult.champion_id ? (
                 <span className="text-xs text-[#fbbf24] bg-[#fbbf24]/10 border border-[#fbbf24]/30 px-2.5 py-0.5 rounded-full flex items-center gap-1.5">
-                  <span>👑</span> Champion: {tournamentResult.leaderboard[0]?.name || tournamentResult.champion_id}
+                  <span>👑</span> Champion:{" "}
+                  {tournamentResult.leaderboard.find(
+                    (e: TournamentEntry) => e.model_id === tournamentResult.champion_id
+                  )?.name || tournamentResult.champion_id}
                 </span>
+              ) : (
+                tournamentResult.leaderboard.length > 1 && (
+                  <span className="text-xs text-[#94a3b8] bg-[#334155]/40 border border-[#334155] px-2.5 py-0.5 rounded-full">
+                    Tie — no champion
+                  </span>
+                )
               )}
             </div>
 
             <div className="grid grid-cols-1 gap-3">
               {tournamentResult.leaderboard.map((entry: TournamentEntry) => {
-                const isFirst = entry.rank === 1;
-                const isSecond = entry.rank === 2;
-                const isThird = entry.rank === 3;
+                const isChampion =
+                  !!tournamentResult.champion_id &&
+                  entry.model_id === tournamentResult.champion_id;
+                // Only medal non-tied placement when there is a unique champion.
+                const isSecond = !!tournamentResult.champion_id && entry.rank === 2;
+                const isThird = !!tournamentResult.champion_id && entry.rank === 3;
                 return (
                   <div
                     key={entry.model_id}
                     className={`p-4 rounded-lg border transition-all ${
-                      isFirst
+                      isChampion
                         ? "bg-[#14b8a6]/10 border-[#14b8a6]/40 shadow-md shadow-[#14b8a6]/5"
                         : "bg-[#0f172a]/60 border-[#334155]/60"
                     }`}
@@ -253,7 +274,7 @@ export default function ModelsPage() {
                       <div className="flex items-center gap-3">
                         <span
                           className={`w-7 h-7 rounded-full flex items-center justify-center font-bold text-xs ${
-                            isFirst
+                            isChampion
                               ? "bg-[#fbbf24] text-[#0f172a]"
                               : isSecond
                               ? "bg-[#94a3b8] text-[#0f172a]"
@@ -278,7 +299,7 @@ export default function ModelsPage() {
                                 {entry.name}
                               </span>
                             )}
-                            {isFirst && (
+                            {isChampion && (
                               <span className="text-[10px] bg-[#fbbf24]/20 text-[#fbbf24] px-2 py-0.5 rounded">
                                 Winner
                               </span>
@@ -348,27 +369,12 @@ export default function ModelsPage() {
               Checkpoints
             </h2>
             <p className="text-xs text-[#94a3b8] mt-0.5">
-              Open a card to play that policy.
+              Filtered by Target Environment · {envLabel}. Open a card to play that policy.
             </p>
           </div>
-
-          <div className="flex items-center gap-2">
-            <label className="text-xs text-[#64748b]">Domain:</label>
-            <select
-              value={filterDomain}
-              onChange={(e) => setFilterDomain(e.target.value)}
-              className="bg-[#0f172a] border border-[#334155] rounded px-2.5 py-1 text-xs text-[#e2e8f0] focus:outline-none"
-            >
-              <option value="all">All Domains</option>
-              <option value="Snake">Snake</option>
-              <option value="Tetris">Tetris</option>
-              <option value="2048">2048</option>
-              <option value="Rubiks">Rubik's Cube</option>
-              <option value="MinAtar">MinAtar</option>
-              <option value="routing">Routing</option>
-              <option value="nlp">NLP</option>
-            </select>
-          </div>
+          <span className="text-[11px] text-[#64748b] font-mono">
+            {filteredModels.length}/{models.length}
+          </span>
         </div>
 
         {loading ? (
@@ -378,9 +384,11 @@ export default function ModelsPage() {
         ) : filteredModels.length === 0 ? (
           <div className="py-8 text-center border border-dashed border-[#334155] rounded-lg space-y-2">
             <span className="text-2xl">🤖</span>
-            <p className="text-xs text-[#94a3b8]">No model records found in database.</p>
+            <p className="text-xs text-[#94a3b8]">
+              No model records for {envLabel}.
+            </p>
             <p className="text-[11px] text-[#64748b] max-w-md mx-auto">
-              Completed missions automatically register champion checkpoints. You can also run the Tournament Arena above to evaluate any models saved in <code className="text-[#14b8a6]">runs/</code>.
+              Completed missions automatically register champion checkpoints. Change Target Environment above, or run the Tournament Arena to evaluate checkpoints in <code className="text-[#14b8a6]">runs/</code>.
             </p>
           </div>
         ) : (

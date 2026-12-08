@@ -97,6 +97,24 @@ def _autodidactic_cfg(ckpt_dir: str) -> dict:
         return json.load(f)
 
 
+def _rubiks_tournament_eligible(checkpoint_path: str) -> bool:
+    """True if this checkpoint belongs on the shared depth-10 Rubik arena.
+
+    Policy models trained at scramble_moves < 10 score 0 forever on the fair
+    arena and clutter the leaderboard (96447fe0 / 25ea9793 / 8f41788f). Beam
+    value-net checkpoints are always eligible; policy checkpoints need train
+    depth >= tournament depth.
+    """
+    if _is_autodidactic(checkpoint_path):
+        return True
+    cfg = _autodidactic_cfg(os.path.dirname(checkpoint_path))
+    try:
+        trained = int((cfg.get("env_kwargs") or {}).get("scramble_moves") or 0)
+    except (TypeError, ValueError):
+        trained = 0
+    return trained >= int(RUBIKS_TOURNAMENT_ENV_KWARGS["scramble_moves"])
+
+
 def _load_autodidactic_player(checkpoint_path: str):
     """BeamPlayer over value_net.pt, or None if the net file is missing."""
     import torch
@@ -681,6 +699,13 @@ def run_tournament_match(
                 if os.path.exists(pth_cand):
                     path = pth_cand
 
+            if is_rubiks and not _rubiks_tournament_eligible(path):
+                logger.info(
+                    "Tournament: skip Rubik checkpoint %s (train scramble < %s and not autodidactic)",
+                    path, RUBIKS_TOURNAMENT_ENV_KWARGS["scramble_moves"],
+                )
+                continue
+
             m_obj = None
             if _is_autodidactic(path):
                 m_obj = _load_autodidactic_player(path)
@@ -812,14 +837,36 @@ def run_tournament_match(
         })
 
     leaderboard.sort(key=lambda x: (x["mean_score"], x["win_rate"]), reverse=True)
+    # Competition ranking: identical (mean, win_rate) share a rank; next rank skips.
     for idx, entry in enumerate(leaderboard):
+        if idx > 0:
+            prev = leaderboard[idx - 1]
+            if (
+                entry["mean_score"] == prev["mean_score"]
+                and entry["win_rate"] == prev["win_rate"]
+            ):
+                entry["rank"] = prev["rank"]
+                continue
         entry["rank"] = idx + 1
+
+    # No champion on a full tie for first (same mean + win_rate). Real incident:
+    # three Rubik beam nets all scored 1.0 / 33% and the stable sort crowned
+    # whichever entry happened to be first in discovery order.
+    champion_id = None
+    if leaderboard:
+        top = leaderboard[0]
+        tied = [
+            row for row in leaderboard
+            if row["mean_score"] == top["mean_score"] and row["win_rate"] == top["win_rate"]
+        ]
+        if len(tied) == 1:
+            champion_id = top["model_id"]
 
     return {
         "env_id": env_id,
         "episodes": n_episodes,
         "leaderboard": leaderboard,
-        "champion_id": leaderboard[0]["model_id"] if leaderboard else None,
+        "champion_id": champion_id,
         "suite_id": suite_id,
         "suite_rev": suite_rev,
     }

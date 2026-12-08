@@ -1703,12 +1703,18 @@ class LoopStateMachine:
                 # mission ce2828f4 ran 600+ iterations / 20 days stuck at best=0.833
                 # vs target=0.85, every pivot a structural no-op, with no terminal
                 # state to catch it.
-                if pivot_engine.is_converged():
+                _conv_algo = (
+                    canonicalize_algorithm(plan.get("algorithm", "PPO")) or plan.get("algorithm", "PPO")
+                    if plan else "PPO"
+                )
+                _conv_locked = bool(plan) and self._is_algorithm_locked(mission.goal, _conv_algo)
+                if pivot_engine.is_converged(algorithm_locked=_conv_locked):
                     best = pivot_engine.best_metric_value()
                     logger.warning(
                         "LoopStateMachine: mission=%s converged below target — best=%s unbeaten for "
-                        "%d recorded iters at max escalation (pivot_count=%d); stopping",
+                        "%d recorded iters at max escalation (pivot_count=%d locked=%s); stopping",
                         mission_id, best, pivot_engine.iters_since_best(), pivot_engine.pivot_count,
+                        _conv_locked,
                     )
                     await self._save_best_metric(
                         mission_id, best,
@@ -1882,6 +1888,15 @@ class LoopStateMachine:
                         )
                     _proposed_pky = self._clamp_net_arch(pivot.get("policy_kwargs"))
                     _current_pky = plan.get("hyperparameters", {}).get("policy_kwargs")
+                    # Algorithm-locked goals (e.g. "Train a … PPO agent") cannot switch
+                    # trainers. Forcing novel net_arch at L1/L4 then skips warm-start
+                    # (exact shape match) — mission 22e4753e: 23 cold starts, solve_rate
+                    # stuck at {0, 0.05}. Under lock, only HP + pivot-writable env_kwargs.
+                    _proposed_pky = self._drop_arch_if_algorithm_locked(
+                        algo_locked, _proposed_pky, _current_pky,
+                    )
+                    if _proposed_pky is None:
+                        pivot.pop("policy_kwargs", None)
                     _gated_pky = self._gate_arch_proposal(
                         escalation,
                         _proposed_pky,
@@ -1923,9 +1938,12 @@ class LoopStateMachine:
                         # does better. Only supported for RL's list-style net_arch
                         # (SB3); DPO/GRPO's dict-style net_arch isn't in scope — no
                         # evidence of the same repeated-oscillation failure there.
-                        _forced_arch = self._pick_untried_net_arch(
-                            list(_recent_arches) + list(_all_tried), _current_pky
-                        )
+                        # Skip the force when algorithm-locked (would only cold-start).
+                        _forced_arch = None
+                        if not algo_locked:
+                            _forced_arch = self._pick_untried_net_arch(
+                                list(_recent_arches) + list(_all_tried), _current_pky
+                            )
                         if _forced_arch is not None:
                             logger.info(
                                 "LoopStateMachine: deep-plateau fallback — forcing untried "
@@ -1933,6 +1951,9 @@ class LoopStateMachine:
                             )
                             _proposed_pky = {"net_arch": _forced_arch}
                             _arch_oscillation = False
+                        else:
+                            _proposed_pky = None
+                            pivot.pop("policy_kwargs", None)
                     arch_changed = bool(
                         _proposed_pky and
                         _proposed_pky != _current_pky and
@@ -1942,8 +1963,17 @@ class LoopStateMachine:
                     # sync with the clamped/deep-plateau-forced value computed above.
                     if _proposed_pky is not None:
                         pivot["policy_kwargs"] = _proposed_pky
+                    # Apply env_kwargs through the preserve helper so recipe-owned keys
+                    # (Rubik scramble_moves) cannot change; compare post-clamp result.
+                    _applied_env = None
+                    if pivot.get("env_kwargs"):
+                        _applied_env = self._apply_pivot_env_kwargs(
+                            plan.get("env_kwargs") or {},
+                            pivot["env_kwargs"],
+                            plan.get("env_id", ""),
+                        )
                     env_kwargs_changed = bool(
-                        pivot.get("env_kwargs") and pivot["env_kwargs"] != plan.get("env_kwargs", {})
+                        _applied_env is not None and _applied_env != (plan.get("env_kwargs") or {})
                     )
 
                     # No-op pivot: nothing actually changed — force escalation and skip
@@ -2043,10 +2073,8 @@ class LoopStateMachine:
                                 )
                             except Exception as _e:
                                 logger.warning("LoopStateMachine: could not reset best_score.txt: %s", _e)
-                        if env_kwargs_changed:
-                            _cur_env = plan.get("env_kwargs") or {}
-                            _merged = dict(_cur_env, **pivot["env_kwargs"])
-                            plan["env_kwargs"] = self._clamp_env_kwargs(_merged, plan.get("env_id", ""))
+                        if env_kwargs_changed and _applied_env is not None:
+                            plan["env_kwargs"] = _applied_env
                             logger.info(
                                 "LoopStateMachine: reward reshape applied: %s",
                                 plan["env_kwargs"],
@@ -2070,8 +2098,10 @@ class LoopStateMachine:
                             arch = pivot["policy_kwargs"].get("net_arch")
                             if arch:
                                 change_parts.append(f"net_arch: {arch}")
-                        if env_kwargs_changed:
-                            env_strs = [f"{k}={v}" for k, v in pivot["env_kwargs"].items()]
+                        if env_kwargs_changed and _applied_env is not None:
+                            # Log post-clamp applied kwargs — not the raw LLM proposal
+                            # (22e4753e logged scramble_moves=10 that never landed).
+                            env_strs = [f"{k}={v}" for k, v in _applied_env.items()]
                             change_parts.append(f"env_kwargs: {{{', '.join(env_strs)}}}")
                         changes_summary = " | ".join(change_parts) if change_parts else "hyperparameter adjustment"
                         pivot_value = f"{pivot_reason} | changes: {changes_summary}"
@@ -2776,8 +2806,18 @@ class LoopStateMachine:
             plan.get("_search_origin_iteration"),
         )
 
-    @staticmethod
-    def _clamp_env_kwargs(env_kwargs: dict, env_id: str = "") -> dict:
+    # Keys the recipe/curriculum own — pivots must not change them. Fresh-plan
+    # clamp keeps them when already present; pivot apply re-attaches from the
+    # pre-merge plan (see _apply_pivot_env_kwargs). Real incident 22e4753e:
+    # Lead Agent proposed scramble_moves=5/10, telemetry logged it, clamp
+    # stripped it from the merge, and codegen rehydrated 7 from the recipe —
+    # operators thought depth had changed while train_config stayed at 7.
+    _RECIPE_OWNED_ENV_KEYS: dict = {
+        "RubiksCube-v0": frozenset({"scramble_moves"}),
+    }
+
+    @classmethod
+    def _clamp_env_kwargs(cls, env_kwargs: dict, env_id: str = "") -> dict:
         """Clamp LLM-proposed env_kwargs to sane ranges and strip keys unknown
         to the target env so LLM cross-env hallucinations (e.g. Snake kwargs
         appearing in a Tetris plan) are silently dropped before they reach
@@ -2789,13 +2829,16 @@ class LoopStateMachine:
         from 0.01 to 0.05 (5x) with zero resistance — plausibly teaching the
         agent to prioritize just surviving over actively pursuing food, since
         dying barely hurt anymore and merely staying alive was well-rewarded.
+
+        Recipe-owned keys (e.g. Rubik scramble_moves) are preserved when already
+        present so a fresh plan keeps recipe depth; pivot proposals must go
+        through _apply_pivot_env_kwargs so a proposed scramble cannot overwrite.
         """
         _KNOWN: dict = {
             "Snake-v0": {"food_reward", "death_penalty", "distance_weight", "survival_bonus"},
             "Tetris-v0": {"max_steps", "line_clear_multiplier", "piece_placement", "death_penalty"},
             "Game2048-v0": {"max_steps", "merge_multiplier", "empty_tile_bonus", "corner_bonus"},
-            # scramble_moves is the eval difficulty (goal eval reads env_kwargs),
-            # so pivots may not lower it; the recipe and curriculum own depth.
+            # scramble_moves is recipe-owned (not in this writable set).
             "RubiksCube-v0": {"max_steps", "solve_bonus", "step_penalty", "distance_weight", "shaping"},
             "MinAtar-Breakout-v0": {"max_steps", "brick_reward", "paddle_hit_reward", "death_penalty"},
             "MinAtar-v0": {"max_steps", "brick_reward", "paddle_hit_reward", "death_penalty"},
@@ -2828,10 +2871,24 @@ class LoopStateMachine:
             "death_penalty":  (-20.0, -1.0),
             "survival_bonus": (0.0, 0.2),
         }
+        owned = cls._RECIPE_OWNED_ENV_KEYS.get(env_id, frozenset())
+        preserved = {k: env_kwargs[k] for k in owned if k in env_kwargs}
         allowed = _KNOWN.get(env_id)
-        out = {k: v for k, v in env_kwargs.items() if allowed is None or k in allowed}
+        out = {
+            k: v for k, v in env_kwargs.items()
+            if k in owned or allowed is None or k in allowed
+        }
         if "distance_weight" in out:
-            out["distance_weight"] = max(0.1, float(out["distance_weight"]))
+            try:
+                dw = float(out["distance_weight"])
+            except (TypeError, ValueError):
+                dw = 0.1
+            if env_id == "RubiksCube-v0":
+                # Rubik guidance anneals distance_weight to cut heuristic farming;
+                # the old global max(0.1, …) Snake floor made every sub-0.1 pivot a no-op.
+                out["distance_weight"] = max(0.0, min(1.0, dw))
+            else:
+                out["distance_weight"] = max(0.1, dw)
         if "shaping" in out and out["shaping"] not in ("sticker", "cubie"):
             out.pop("shaping")  # unknown mode would make the env constructor raise
         for k, (lo, hi) in _RANGES.items():
@@ -2840,6 +2897,26 @@ class LoopStateMachine:
                     out[k] = max(lo, min(hi, float(out[k])))
                 except (TypeError, ValueError):
                     pass
+        out.update(preserved)
+        return out
+
+    @classmethod
+    def _apply_pivot_env_kwargs(cls, current: dict, proposed: dict, env_id: str = "") -> dict:
+        """Merge a pivot's env_kwargs into the plan without overwriting recipe-owned keys.
+
+        Returns the post-clamp dict that should be stored on the plan and logged
+        in pivot telemetry (not the raw LLM proposal).
+        """
+        current = dict(current or {})
+        proposed = dict(proposed or {})
+        owned = cls._RECIPE_OWNED_ENV_KEYS.get(env_id, frozenset())
+        preserved = {k: current[k] for k in owned if k in current}
+        writable_proposed = {k: v for k, v in proposed.items() if k not in owned}
+        merged = {**current, **writable_proposed}
+        for k in owned:
+            merged.pop(k, None)
+        out = cls._clamp_env_kwargs(merged, env_id)
+        out.update(preserved)
         return out
 
     @staticmethod
@@ -2916,6 +2993,29 @@ class LoopStateMachine:
         pd, pu = len(proposed), sum(proposed)
         rd, ru = len(reference), sum(reference)
         return (pd <= rd and pu <= ru) and (pd < rd or pu < ru)
+
+    @staticmethod
+    def _drop_arch_if_algorithm_locked(
+        algo_locked: bool,
+        proposed_pky: Optional[dict],
+        current_pky: Optional[dict],
+    ) -> Optional[dict]:
+        """Under algorithm lock, refuse net_arch changes that would cold-start.
+
+        Same-as-current proposals pass through. Real incident 22e4753e: PPO-locked
+        deep Rubik mission forced novel arches at L4 and skipped warm-start every
+        time.
+        """
+        if not proposed_pky:
+            return None
+        if algo_locked and proposed_pky != current_pky:
+            logger.info(
+                "LoopStateMachine: dropping net_arch %s — algorithm locked by goal "
+                "(warm-start-preserving; HP/env_kwargs only)",
+                proposed_pky,
+            )
+            return None
+        return proposed_pky
 
     @classmethod
     def _gate_arch_proposal(

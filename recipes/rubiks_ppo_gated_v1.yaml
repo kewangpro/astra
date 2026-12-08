@@ -17,7 +17,9 @@ description: >
   with sticker shaping against 0.06 with cubie shaping, and starting directly
   at 3 moves reached at most 0.02 with either. Goal-metric eval uses the base
   env_kwargs (scramble_moves 7), so solve_rate measures 7-move scrambles with
-  the policy only (no eval_lookahead).
+  the policy only (no eval_lookahead). Curriculum/smoke depth — not a depth-10
+  tournament contender (arena requires train scramble>=10 or autodidactic beam;
+  use rubiks_autodidactic_v1 for that). scramble_moves is recipe-owned.
 
 target_metric:
   solve_rate: 0.5

@@ -185,10 +185,12 @@ _ENV_REWARD_GUIDANCE: dict[str, str] = {
         "Example: {\"merge_multiplier\": 1.5, \"empty_tile_bonus\": 0.2, \"corner_bonus\": 1.0}."
     ),
     "RubiksCube-v0": (
-        "Valid env_kwargs ONLY: scramble_moves, max_steps, solve_bonus, step_penalty, distance_weight. "
-        "Raise scramble_moves only after short depths solve. Anneal distance_weight to reduce "
-        "heuristic farming. Example: {\"scramble_moves\": 5, \"solve_bonus\": 12.0, "
-        "\"step_penalty\": -0.1, \"distance_weight\": 0.05, \"max_steps\": 80}."
+        "Valid env_kwargs ONLY: max_steps, solve_bonus, step_penalty, distance_weight, shaping. "
+        "scramble_moves is recipe/curriculum-owned — never propose it in a pivot (goal eval "
+        "depth stays at the recipe's env_kwargs.scramble_moves). Anneal distance_weight in "
+        "[0.0, 1.0] to reduce heuristic farming. shaping is sticker or cubie. "
+        "Example: {\"solve_bonus\": 12.0, \"step_penalty\": -0.1, "
+        "\"distance_weight\": 0.05, \"max_steps\": 80}."
     ),
     "Tetris-v0": (
         "Valid env_kwargs ONLY: max_steps, line_clear_multiplier, piece_placement, death_penalty. "

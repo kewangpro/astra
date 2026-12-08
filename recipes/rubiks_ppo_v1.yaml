@@ -10,7 +10,9 @@ algorithm: PPO
 description: >
   PPO sibling for RubiksCube-v0. Same Discrete(12) face turns and 54-D sticker
   observation as rubiks_dqn_v1. Curriculum raises scramble_moves after short
-  depths are learned.
+  depths are learned. Goal eval is at recipe scramble_moves=3 (smoke/starter);
+  the Models tournament uses shared depth 10 and only admits train scramble>=10
+  or autodidactic beam checkpoints — not this recipe's champions.
 
 target_metric:
   solve_rate: 0.3

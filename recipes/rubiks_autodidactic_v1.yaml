@@ -12,8 +12,10 @@ trainer_type: autodidactic_value
 description: >
   Stage-2 value-net trainer for RubiksCube-v0. No policy gradient: a value net
   is regressed on backward scrambles (label = walk length from solved), then
-  goal eval and play solve by beam search over that net. The algorithm field is
-  PPO only so the named-recipe match in codegen accepts it.
+  goal eval and play solve by beam search over that net. Goal eval and the
+  Models tournament both use scramble_moves=10 — this is the depth-10 Rubik
+  contender (shallow PPO/DQN recipes are curriculum/smoke only). The algorithm
+  field is PPO only so the named-recipe match in codegen accepts it.
 
 target_metric:
   solve_rate: 0.5

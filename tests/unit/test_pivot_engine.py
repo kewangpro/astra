@@ -5,6 +5,8 @@ import pytest
 from backend.loop.pivots import (
     PivotEngine,
     ESCALATION_FORCE_NOVEL,
+    ESCALATION_REWARD,
+    LOCKED_STALL_ITERS_WITHOUT_BEST,
     STALL_ITERS_WITHOUT_BEST,
 )
 
@@ -613,6 +615,21 @@ def test_convergence_clears_after_new_best():
     assert e.is_converged()
     e.record(STALL_ITERS_WITHOUT_BEST + 1, {"mean_reward": 95.0})  # breakthrough
     assert not e.is_converged()
+
+
+def test_locked_converges_at_reward_escalation_without_force_novel():
+    """PPO-locked Rubik spiral: stall once reward level is reached, not after L4 arch churn."""
+    e = PivotEngine({"solve_rate": 0.5})
+    e.restore_pivot_count(ESCALATION_REWARD)
+    assert e.escalation_level() >= 3
+    e.record(0, {"solve_rate": 0.05})
+    for i in range(1, LOCKED_STALL_ITERS_WITHOUT_BEST):
+        e.record(i, {"solve_rate": 0.0})
+    assert not e.is_converged(algorithm_locked=True)
+    e.record(LOCKED_STALL_ITERS_WITHOUT_BEST, {"solve_rate": 0.0})
+    assert e.is_converged(algorithm_locked=True)
+    # Unlocked path still requires FORCE_NOVEL.
+    assert not e.is_converged(algorithm_locked=False)
 
 
 def test_loss_metric_goal_met():

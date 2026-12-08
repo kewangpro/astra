@@ -327,6 +327,10 @@ Where training runs.
 
 **Registry names.** Disk auto-sync (`_auto_sync_disk_checkpoints` and the tournament fallback) labels Gym rows `{Algo} {EnvId} ({mission8})`. `_algo_label_for_checkpoint` prefers `best_model_algo.txt`, else `canonicalize_algorithm` on `train_config.algorithm` (`SB3 PPO` → `PPO`, `custom_actor_critic` / `Actor-Critic` → `ActorCritic`). LoRA cards are registered manually as `astra-…` (no adapter auto-sync).
 
+**Tournament crowning / Models filter.** `run_tournament_match` sets `champion_id` only when a single row uniquely leads on `(mean_score, win_rate)`; full ties share a competition rank and leave `champion_id` null (UI: Tie — no champion; Winner badge gated on `champion_id`). `/models` Target Environment selects the arena and filters checkpoint cards to that env (no separate Domain dropdown).
+
+**Rubik pivots / arena.** `scramble_moves` is recipe-owned (pivot apply preserves it; Lead Agent must not propose it). Rubik `distance_weight` clamps to `[0, 1]` (Snake keeps its floor). Algorithm-locked goals suppress `net_arch` pivots that would cold-start past `best_model.zip`, and stall sooner once reward-level escalation is reached. The Gym tournament only runs Rubik entries with train depth ≥ 10 or `autodidactic_value`.
+
 ### 2.9. Resilience
 
 - **Safety critic** — GAN-style review of the plan before execute.

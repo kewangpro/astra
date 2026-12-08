@@ -190,11 +190,35 @@ def test_state_machine_seeds_named_recipe_hyperparameters():
 def test_pivot_cannot_change_scramble_depth():
     from backend.loop.state_machine import LoopStateMachine
 
+    # Fresh-plan clamp keeps recipe-owned scramble when already present.
     kw = LoopStateMachine._clamp_env_kwargs(
-        {"scramble_moves": 1, "max_steps": 80}, "RubiksCube-v0",
+        {"scramble_moves": 7, "max_steps": 80}, "RubiksCube-v0",
     )
-    assert "scramble_moves" not in kw
+    assert kw["scramble_moves"] == 7
     assert kw["max_steps"] == 80
+    # Pivot apply ignores proposed scramble_moves and re-attaches plan depth.
+    applied = LoopStateMachine._apply_pivot_env_kwargs(
+        {"scramble_moves": 7, "max_steps": 100, "distance_weight": 0.1},
+        {"scramble_moves": 10, "max_steps": 80, "distance_weight": 0.05, "solve_bonus": 12.0},
+        "RubiksCube-v0",
+    )
+    assert applied["scramble_moves"] == 7
+    assert applied["max_steps"] == 80
+    assert applied["distance_weight"] == 0.05
+    assert applied["solve_bonus"] == 12.0
+
+
+def test_rubik_distance_weight_allows_anneal_snake_still_floored():
+    from backend.loop.state_machine import LoopStateMachine
+
+    rubik = LoopStateMachine._clamp_env_kwargs(
+        {"distance_weight": 0.05, "max_steps": 80}, "RubiksCube-v0",
+    )
+    assert rubik["distance_weight"] == 0.05
+    snake = LoopStateMachine._clamp_env_kwargs(
+        {"distance_weight": 0.05, "food_reward": 10.0}, "Snake-v0",
+    )
+    assert snake["distance_weight"] == 0.1
 
 
 def test_astragym_make_rubiks():
@@ -326,7 +350,10 @@ def test_clamp_env_kwargs_keeps_valid_shaping_only():
 
     clamp = LoopStateMachine._clamp_env_kwargs
     kept = clamp({"shaping": "cubie", "scramble_moves": 9}, "RubiksCube-v0")
-    assert kept == {"shaping": "cubie"}  # scramble_moves stays owned by the recipe
+    # scramble_moves is recipe-owned: preserved when present; shaping kept.
+    assert kept == {"shaping": "cubie", "scramble_moves": 9}
+    bad = clamp({"shaping": "bogus", "max_steps": 50}, "RubiksCube-v0")
+    assert "shaping" not in bad and bad["max_steps"] == 50
     assert clamp({"shaping": "bogus"}, "RubiksCube-v0") == {}
 
 

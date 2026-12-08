@@ -1113,6 +1113,17 @@ def test_gate_arch_same_as_current_passes_through():
     assert LSM._gate_arch_proposal(0, pky, pky, pky) == pky
 
 
+def test_drop_arch_if_algorithm_locked_blocks_novel_keeps_same():
+    from backend.loop.state_machine import LoopStateMachine as LSM
+    current = {"net_arch": [256, 256]}
+    novel = {"net_arch": [1024, 512, 256]}
+    assert LSM._drop_arch_if_algorithm_locked(True, novel, current) is None
+    assert LSM._drop_arch_if_algorithm_locked(True, current, current) == current
+    assert LSM._drop_arch_if_algorithm_locked(False, novel, current) == novel
+    # L4 gate would still allow novel when unlocked.
+    assert LSM._gate_arch_proposal(4, novel, current, current) == novel
+
+
 def test_is_strictly_smaller_net_arch():
     from backend.loop.state_machine import LoopStateMachine as LSM
     assert LSM._is_strictly_smaller_net_arch([128], [400, 300])
