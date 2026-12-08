@@ -31,9 +31,9 @@ ASTRA is an AI agent system that orchestrates end-to-end ML/RL training autonomo
 |---|---|
 | ![Snake-v0 agent playing live on the model page — grid canvas with head, body, and food rendered in real time](docs/screenshots/snake_viewer.png) | ![Tetris-v0 agent playing live on the model page — board canvas with piece colors and line-clear highlights](docs/screenshots/tetris_viewer.png) |
 
-| Game2048-v0 Live Viewer | MinAtar-Breakout-v0 Live Viewer |
+| RubiksCube-v0 Live Viewer | MinAtar-Breakout-v0 Live Viewer |
 |---|---|
-| ![Game2048-v0 agent playing live on the model page — 4x4 tile canvas with score and max tile tracking](docs/screenshots/game2048_viewer.png) | ![MinAtar Breakout on the model page — 10x10 arcade canvas; the same player also covers Space Invaders, Asteroids, Asterix, Freeway, Seaquest, and Grid Pac-Man](docs/screenshots/minatar_viewer.png) |
+| ![RubiksCube-v0 agent playing live on the model page — CSS 3D cube with layer-turn animation beside a flat six-face net](docs/screenshots/rubiks_viewer.png) | ![MinAtar Breakout on the model page — 10x10 arcade canvas; the same player also covers Space Invaders, Asteroids, Asterix, Freeway, Seaquest, and Grid Pac-Man](docs/screenshots/minatar_viewer.png) |
 
 | Model Registry & Tournament Leaderboard | Recipe Library & Lineage Visualizer |
 |---|---|
