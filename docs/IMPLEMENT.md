@@ -3257,3 +3257,13 @@ Reinforcement pre-training (arXiv 2506.08007) as a first-class worker. Routing G
 - [x] **Models UI** — Winner / gold highlight only when `entry.model_id === champion_id`; banner **Tie — no champion** when the board has ≥2 rows and no crown. Removed Domain dropdown; Target Environment filters checkpoint cards (`envIdFromDomain` / LoRA domain match) and clears the prior leaderboard on change.
 - [x] **Docs** — PRD §4.16, UX_SPEC §2.4, DESIGN registry/arena notes.
 - [x] **Tests** — `test_tournament_no_champion_on_full_tie` (shared rank 1, `champion_id is None`). Full suite: **1537 passed**.
+
+## Phase 138: Post-training GRPO resume — unreachable ≠ dead + resume cursor (2026-12-07)
+
+*Incident:* Ensemble `ensemble_post_training_v1` mission `071cb222` reached GRPO ~step 75/100 at ~86.6% pass_rate, then Astra restarts relaunched stage 3 from `adapters/astra_071cb222_stage2_dpo_iter1/best` (full `iters=100`) instead of reattaching or warm-starting mid-GRPO weights. Two causes: (1) `SandboxManager.recover()` treated SSH failure (`No route to host`) as `dead`, clearing `remote_pid` and forcing `PENDING`; (2) `last_checkpoint_path` only advances on a strict metric beat, so mid-run `0000050` / `0000075` saves never became the relaunch tip.
+
+- [x] **`recover()` outcomes** — `reattached` | `dead` | `unreachable`. Explicit remote `dead` only → dead; SSH timeout / connect failure / empty stdout → `unreachable` (ConnectTimeout + BatchMode on the probe).
+- [x] **`recover_interrupted_missions`** — retries `unreachable` with backoff; leaves status/`remote_pid` untouched; returns `{restart, resume, unreachable}`. `main.py` lifespan auto-starts restart/resume loops only; logs `sandbox_host_unreachable` for deferred missions.
+- [x] **Resume cursor** — `backend/loop/resume_cursor.py`: parse “Saved checkpoint/final adapter → …adapters.safetensors” and `Step N/M`; persist `resume_adapter` / `resume_step` / `resume_save_dir` / `resume_total_iters` on the plan from `_tail_remote_metrics`. `select_warm_start_adapter` prefers resume tip over metric-beat `last_checkpoint_path` for same-stage dpo/grpo/…. `apply_resume_iters_to_plan` shortens `hyperparameters.iters` from the original total. Clear step/total after successful sandbox exit; `clear_resume_cursor` on post-training stage advance.
+- [x] **Docs** — DESIGN §5 Recovery + chaining note updated.
+- [x] **Tests** — `tests/unit/test_resume_cursor.py`; remote recover unreachable cases; state_recovery keeps `remote_pid` on unreachable. Full suite: **1549 passed**.

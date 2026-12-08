@@ -55,6 +55,12 @@ from backend.services import mission_state, session_summary
 from backend.config import settings
 from backend.logging_config import get_logger
 from backend.services.telemetry_emitter import emit_status, emit_critique, emit_metric, emit_log
+from backend.loop.resume_cursor import (
+    apply_resume_iters_to_plan,
+    clear_resume_cursor,
+    select_warm_start_adapter,
+    update_plan_resume_cursor_from_text,
+)
 
 logger = get_logger(__name__)
 
@@ -927,8 +933,19 @@ class LoopStateMachine:
                 else:
                     await emit_status(mission_id, "Generating training script…", event_type="info")
                     _last_checkpoint_path = _last_checkpoint_path or await self._load_last_checkpoint_path(mission_id)
+                    # Same-stage resume: prefer mid-run resume_adapter over the
+                    # metric-beat tip (which may still be the prior stage / DPO).
+                    _warm = select_warm_start_adapter(plan, _last_checkpoint_path)
+                    _new_iters = apply_resume_iters_to_plan(plan) if plan else None
+                    if _new_iters is not None:
+                        await self._save_plan(mission_id, plan)
+                        logger.info(
+                            "LoopStateMachine: resume_step shortens iters to %s for mission=%s "
+                            "(resume_adapter=%s)",
+                            _new_iters, mission_id, (plan or {}).get("resume_adapter"),
+                        )
                     script_path = await self._codegen.generate_training_script(
-                        mission_id, plan, current_iteration, warm_start_adapter=_last_checkpoint_path,
+                        mission_id, plan, current_iteration, warm_start_adapter=_warm,
                     )
                     await emit_status(mission_id, "Training script ready", event_type="success")
 
@@ -1075,8 +1092,10 @@ class LoopStateMachine:
                         # generate one now so the healer has something to patch.
                         await emit_status(mission_id, "Generating training script…", event_type="info")
                         _last_checkpoint_path = _last_checkpoint_path or await self._load_last_checkpoint_path(mission_id)
+                        _warm = select_warm_start_adapter(plan, _last_checkpoint_path)
+                        apply_resume_iters_to_plan(plan) if plan else None
                         script_path = await self._codegen.generate_training_script(
-                            mission_id, plan, current_iteration, warm_start_adapter=_last_checkpoint_path,
+                            mission_id, plan, current_iteration, warm_start_adapter=_warm,
                         )
                         await emit_status(mission_id, "Training script ready", event_type="success")
                     script_path = await self._healer.fix_script(
@@ -1091,6 +1110,22 @@ class LoopStateMachine:
                 self._model_manager.after_sandbox_exit()
                 error_count = 0
                 await emit_status(mission_id, "Training complete", event_type="success")
+                # Finished this sandbox run: keep resume_adapter (latest weights)
+                # but drop step/total so a later pivot does not inherit shortened iters.
+                if plan is not None:
+                    plan.pop("resume_step", None)
+                    plan.pop("resume_total_iters", None)
+                    # Restore recipe iters if we had shortened them for resume.
+                    _stages = plan.get("stages") or []
+                    _idx = plan.get("stage_index", 0)
+                    if _stages and isinstance(_idx, int) and _idx < len(_stages):
+                        _orig = (_stages[_idx].get("hyperparameters") or {}).get("iters")
+                        if _orig is not None:
+                            plan.setdefault("hyperparameters", {})["iters"] = _orig
+                    try:
+                        await self._save_plan(mission_id, plan)
+                    except Exception:
+                        pass
 
                 # ── EVALUATING ────────────────────────────────────────────
                 await self._transition(mission_id, MissionStatus.EVALUATING)
@@ -1614,6 +1649,8 @@ class LoopStateMachine:
                             plan["active_task_type"] = next_stage.get("task")
                             plan["recipe"] = next_stage.get("recipe")
                             plan["hyperparameters"] = next_stage.get("hyperparameters", {})
+                            # Mid-stage resume cursor belongs to the completed stage only.
+                            clear_resume_cursor(plan)
                             mission.current_plan = plan
                             await self._save_plan(mission_id, plan)
 
@@ -4629,6 +4666,17 @@ class LoopStateMachine:
             return pass_rate_step
 
         await self._mirror_sandbox_log_lines(mission_id, new_output)
+
+        # Persist mid-run adapter tip for same-stage relaunch (separate from
+        # metric-beat last_checkpoint_path chaining).
+        if plan is not None and update_plan_resume_cursor_from_text(plan, new_output):
+            try:
+                await self._save_plan(mission_id, plan)
+            except Exception as exc:
+                logger.warning(
+                    "LoopStateMachine: failed to persist resume cursor mission=%s: %s",
+                    mission_id, exc,
+                )
 
         # For distill and star, "Pass rate:" is the held-out/validation split rate, not the
         # full-suite goal metric evaluated by bare_eval.py. Emitting it as "pass_rate"

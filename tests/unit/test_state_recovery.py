@@ -65,7 +65,7 @@ async def test_no_interrupted_missions_returns_empty(session_maker):
          patch("backend.sandbox.manager.sandbox_manager", _mock_sandbox_manager()):
         from backend.services.state_recovery import recover_interrupted_missions
         result = await recover_interrupted_missions()
-    assert result == {"restart": [], "resume": []}
+    assert result == {"restart": [], "resume": [], "unreachable": []}
 
 
 @pytest.mark.asyncio
@@ -121,7 +121,7 @@ async def test_completed_mission_not_touched(db_session, session_maker):
         from backend.services.state_recovery import recover_interrupted_missions
         result = await recover_interrupted_missions()
 
-    assert result == {"restart": [], "resume": []}
+    assert result == {"restart": [], "resume": [], "unreachable": []}
 
 
 @pytest.mark.asyncio
@@ -217,3 +217,38 @@ async def test_mixed_outcomes_split_between_resume_and_restart(db_session, sessi
     await db_session.refresh(m2)
     assert m1.status == MissionStatus.RUNNING.value   # reattached → left running
     assert m2.status == MissionStatus.PENDING.value   # gone → reset to pending
+
+
+@pytest.mark.asyncio
+async def test_unreachable_keeps_remote_pid_and_status(db_session, session_maker):
+    """SSH failure must not clear remote_pid or force PENDING (would relaunch
+    GRPO from the DPO tip and rewind mid-run progress)."""
+    mission = Mission(
+        id=str(uuid.uuid4()),
+        goal="grpo test",
+        task_type="grpo",
+        status=MissionStatus.RUNNING.value,
+        remote_pid=99999,
+    )
+    db_session.add(mission)
+    await db_session.commit()
+
+    mock_mgr = _mock_sandbox_manager(recover_outcome="unreachable")
+
+    async def _no_sleep(_delay):
+        return None
+
+    with patch("backend.services.state_recovery.AsyncSessionLocal", session_maker), \
+         patch("backend.sandbox.manager.sandbox_manager", mock_mgr), \
+         patch("backend.services.state_recovery.asyncio.sleep", side_effect=_no_sleep):
+        from backend.services.state_recovery import recover_interrupted_missions
+        result = await recover_interrupted_missions()
+
+    assert result["unreachable"] == [mission.id]
+    assert result["restart"] == []
+    assert result["resume"] == []
+    # Initial check + 3 retries
+    assert mock_mgr.recover.call_count == 4
+    await db_session.refresh(mission)
+    assert mission.status == MissionStatus.RUNNING.value
+    assert mission.remote_pid == 99999

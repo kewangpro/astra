@@ -155,11 +155,33 @@ class TestRecoverRemotePid:
         mgr = _make_manager()
         with patch("backend.sandbox.manager.settings.sandbox_host", "mac-mini.local"), \
              patch("backend.sandbox.manager.subprocess.run") as mock_run:
-            mock_run.return_value = MagicMock(stdout="dead\n")
+            mock_run.return_value = MagicMock(stdout="dead\n", stderr="", returncode=0)
             outcome = mgr.recover("test-mission", subprocess_pid=None, container_id=None, remote_pid=14516)
 
         assert outcome == "dead"
         assert "test-mission" not in mgr._sandboxes
+
+    def test_returns_unreachable_when_ssh_fails(self):
+        """No route to host / empty stdout must NOT look like a dead trainer."""
+        import subprocess as sp
+        mgr = _make_manager()
+        with patch("backend.sandbox.manager.settings.sandbox_host", "mac-mini.local"), \
+             patch("backend.sandbox.manager.subprocess.run") as mock_run:
+            mock_run.return_value = MagicMock(
+                stdout="", stderr="ssh: connect to host mac-mini.local port 22: No route to host\n",
+                returncode=255,
+            )
+            outcome = mgr.recover("test-mission", subprocess_pid=None, container_id=None, remote_pid=14516)
+        assert outcome == "unreachable"
+        assert "test-mission" not in mgr._sandboxes
+
+    def test_returns_unreachable_on_ssh_timeout(self):
+        import subprocess as sp
+        mgr = _make_manager()
+        with patch("backend.sandbox.manager.settings.sandbox_host", "mac-mini.local"), \
+             patch("backend.sandbox.manager.subprocess.run", side_effect=sp.TimeoutExpired(cmd="ssh", timeout=20)):
+            outcome = mgr.recover("test-mission", subprocess_pid=None, container_id=None, remote_pid=14516)
+        assert outcome == "unreachable"
 
     def test_returns_dead_when_sandbox_host_unconfigured(self):
         """Can't verify a remote pid with no host configured — must not assume alive."""

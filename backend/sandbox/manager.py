@@ -307,8 +307,10 @@ class SandboxManager:
         Called by the State Recovery Manager on boot for each interrupted mission.
 
         Returns:
-            "reattached" — sandbox is still running; telemetry will back-fill.
-            "dead"       — sandbox is gone; caller should re-launch from checkpoint.
+            "reattached"   — sandbox is still running; telemetry will back-fill.
+            "dead"         — sandbox is gone; caller should re-launch from checkpoint.
+            "unreachable"  — SSH could not verify a remote_pid (host down / timeout);
+                             caller must NOT clear remote_pid or treat as dead.
 
         remote_pid: for SSH-dispatched (dpo/grpo) missions — checked via SSH
         kill -0 against settings.sandbox_host, the same liveness semantics as
@@ -324,12 +326,22 @@ class SandboxManager:
                     mission_id, remote_pid,
                 )
                 return "dead"
-            result = subprocess.run(
-                ["ssh", settings.sandbox_host,
-                 f"kill -0 {remote_pid} 2>/dev/null && echo alive || echo dead"],
-                capture_output=True, text=True,
-            )
-            if result.stdout.strip() == "alive":
+            try:
+                result = subprocess.run(
+                    ["ssh", "-o", "ConnectTimeout=8", "-o", "BatchMode=yes",
+                     settings.sandbox_host,
+                     f"kill -0 {remote_pid} 2>/dev/null && echo alive || echo dead"],
+                    capture_output=True, text=True, timeout=20,
+                )
+            except (subprocess.TimeoutExpired, OSError) as exc:
+                logger.warning(
+                    "Recovery: SSH check failed for remote pid=%d on %s mission=%s "
+                    "(%s) — unreachable (not dead)",
+                    remote_pid, settings.sandbox_host, mission_id, exc,
+                )
+                return "unreachable"
+            output = result.stdout.strip()
+            if output == "alive":
                 logger.info(
                     "Recovery: remote pid=%d still alive on %s for mission=%s — reattaching",
                     remote_pid, settings.sandbox_host, mission_id,
@@ -355,12 +367,21 @@ class SandboxManager:
                 sandbox.sync_tail_offset_to_current()
                 self._sandboxes[mission_id] = sandbox
                 return "reattached"
-            else:
+            if output == "dead":
                 logger.warning(
                     "Recovery: remote pid=%d gone on %s for mission=%s",
                     remote_pid, settings.sandbox_host, mission_id,
                 )
                 return "dead"
+            # Non-zero SSH / empty stdout (No route to host, etc.) — same fail-safe
+            # as SSHSandbox.is_alive(): do not treat host blips as a dead trainer.
+            logger.warning(
+                "Recovery: SSH inconclusive for remote pid=%d on %s mission=%s "
+                "(stdout=%r stderr=%r rc=%s) — unreachable (not dead)",
+                remote_pid, settings.sandbox_host, mission_id,
+                result.stdout.strip(), result.stderr.strip(), result.returncode,
+            )
+            return "unreachable"
 
         if subprocess_pid is not None:
             if psutil.pid_exists(subprocess_pid):

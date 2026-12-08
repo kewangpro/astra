@@ -311,7 +311,7 @@ flowchart LR
 
 Resolution for `astra_pkg_root`: recipe HP `astra_pkg_root` → env `ASTRA_PKG_ROOT` (`settings.pkg_root`) → `/Users/kewang/astra-pkg`. Facade call is `astratune.make` / `astrarl.make` / `astrapretrain.make(..., use_execv=True).learn()` — the wrapper process image is replaced by `python -m astrarl.cli` / `astratune.cli` / `astrapretrain.cli` (same pid), which loads the product plugin via plan-baked `--use-case` (or `ASTRA_USE_CASE` only if unset). CPT and RPT with an empty use-case use the platform parser and the packaged smoke corpus (`cpt_smoke.jsonl` / `rpt_smoke.jsonl`). Batch size is clamped to the split. Loss-like metrics are lower-is-better.
 
-**Chaining.** SFT → DPO (and similar) is two missions. The second warm-starts the first’s adapter; trainers read LoRA shape from the adapter config rather than trusting the planner.
+**Chaining.** SFT → DPO (and similar) can be two missions or one multi-stage `post-training` mission. Cross-stage / cross-mission warm-start uses the metric-beat `last_checkpoint_path` tip. Within a stage, interrupted runs resume from the plan resume cursor (latest mid-save), not by rewinding to the previous stage’s tip. Trainers read LoRA shape from the adapter config rather than trusting the planner.
 
 ### 2.7. Sandbox
 
@@ -429,6 +429,14 @@ The HUD shows loop status, metric gap, pivot history, and the approval queue.
 
 **Transient.** One sandbox per training iteration (subprocess, SSH, or container). The model manager keeps LLM and trainer from fighting over unified memory.
 
-**Recovery.** On boot, running/planning/evaluating missions are inspected. A live sandbox is reattached and only polled. A dead sandbox resets the mission to pending so the loop can relaunch from the last checkpoint. Shutdown terminates the sandbox so the next process does not inherit an orphan. Telemetry back-fills the HUD after a reconnect.
+**Recovery.** On boot, running/planning/evaluating missions are inspected via `SandboxManager.recover()`:
+
+- **Live sandbox** (`reattached`) — reattach and poll in place (`loop.run(..., resume_existing_sandbox=True)`). SSH `remote_pid` uses the same fail-safe as `SSHSandbox.is_alive`: only an explicit remote `dead` counts as gone.
+- **Host unreachable** (`unreachable`) — SSH timeout / no route / empty probe. Status and `remote_pid` are **left alone** (with boot retries); the mission is **not** forced to `PENDING`. Resume manually when the Mini is reachable.
+- **Dead sandbox** (`dead`) — reset to `PENDING` and relaunch.
+
+Relaunch warm-start is **not** always `Mission.last_checkpoint_path`. That tip advances only on a **strict metric beat** (promote/quality chain). Mid-run saves (e.g. GRPO `0000050_adapters.safetensors`) update a separate plan **resume cursor** (`resume_adapter` / `resume_step` / `resume_save_dir` in [`backend/loop/resume_cursor.py`](../backend/loop/resume_cursor.py)). Same-stage relaunch prefers the resume cursor and shortens remaining `iters`; stage advance clears the cursor. This stops a backend restart from rewinding post-training GRPO to the prior DPO tip when pass_rate never improved mid-stage.
+
+Shutdown terminates the sandbox so the next process does not inherit an orphan. Telemetry back-fills the HUD after a reconnect.
 
 Interactive API: `http://localhost:8200/docs`.

@@ -18,10 +18,15 @@ async def lifespan(app: FastAPI):
     logger.info("ASTRA backend starting (env=%s, autonomy=%s)", settings.env, settings.autonomy_mode)
     await init_db()
     recovered = await recover_interrupted_missions()
-    restart_ids, resume_ids = recovered["restart"], recovered["resume"]
-    if restart_ids or resume_ids:
-        logger.info("State recovery: acted on %d mission(s) (%d restart, %d resume).",
-                    len(restart_ids) + len(resume_ids), len(restart_ids), len(resume_ids))
+    restart_ids = recovered.get("restart") or []
+    resume_ids = recovered.get("resume") or []
+    unreachable_ids = recovered.get("unreachable") or []
+    if restart_ids or resume_ids or unreachable_ids:
+        logger.info(
+            "State recovery: acted on %d mission(s) (%d restart, %d resume, %d unreachable).",
+            len(restart_ids) + len(resume_ids) + len(unreachable_ids),
+            len(restart_ids), len(resume_ids), len(unreachable_ids),
+        )
         for mission_id in restart_ids:
             loop = agent._build_loop()
             task = asyncio.create_task(loop.run(mission_id))
@@ -32,6 +37,12 @@ async def lifespan(app: FastAPI):
             task = asyncio.create_task(loop.run(mission_id, resume_existing_sandbox=True))
             agent.register_loop_task(mission_id, loop, task)
             logger.info("State recovery: reattached loop for mission=%s", mission_id)
+        for mission_id in unreachable_ids:
+            logger.warning(
+                "State recovery: sandbox_host_unreachable mission=%s — left RUNNING; "
+                "resume manually when Mini is reachable",
+                mission_id,
+            )
     yield
     # Cancel all running mission loops so shutdown doesn't block indefinitely
     tasks = list(agent._running_tasks.values())
