@@ -54,7 +54,7 @@ Manual ML training is repetitive and error-prone. Engineers often spend hours:
 ### 4.5. Smart Visualizer
 - Automatically captures video of "Breakthrough Moments."
 - Generates CNN activation maps and feature plots.
-- **Play / inference**: Live canvas on `/models/{id}` for Gym policies (Snake, Tetris, 2048, Rubik's Cube as a draggable 3D cube that animates each layer turn, MinAtar suite, Grid Pac-Man, AgentGym). Non-game / routing LoRA champions use a prompt → completion panel backed by Mini SSH inference. Missions train; models run the checkpoint.
+- **Play / inference**: Live canvas on `/models/{id}` for Gym policies (Snake, Tetris, 2048, Rubik's Cube as a draggable 3D cube plus a flat six-face net, with camera-aim → pause → layer-turn sequencing and a short hold after solve, MinAtar suite, Grid Pac-Man, AgentGym). Non-game / routing LoRA champions use a prompt → completion panel backed by Mini SSH inference. Missions train; models run the checkpoint.
 - **Tournament**: Gym arenas stay fixed-seed rollouts. Routing / NLP arenas rank LoRA adapters from registered suite metrics and may crown a domain champion.
 
 ### 4.6. Autonomous Iteration Loop

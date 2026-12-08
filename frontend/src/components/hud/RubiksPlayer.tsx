@@ -3,7 +3,12 @@
 import { useEffect, useRef, useState, useCallback } from "react";
 import { PolicyInspector, PolicyTelemetry } from "./PolicyInspector";
 import { policyPlayUrl } from "@/lib/playWs";
-import { RubiksCube3D, MOVE_NAMES } from "./RubiksCube3D";
+import {
+  RubiksCube3D,
+  RubiksCubeNet,
+  MOVE_NAMES,
+  rubiksMoveBudgetMs,
+} from "./RubiksCube3D";
 import type { CubeTurn } from "./RubiksCube3D";
 
 const SOLVED_FACES: number[][] = Array.from({ length: 6 }, (_, f) => Array(9).fill(f));
@@ -43,6 +48,10 @@ interface Props {
 export function RubiksPlayer({ missionId, modelId, envId = "RubiksCube-v0" }: Props) {
   const wsRef = useRef<WebSocket | null>(null);
   const turnSeq = useRef(0);
+  const queueRef = useRef<Frame[]>([]);
+  const busyRef = useRef(false);
+  const playSpeedRef = useRef(6);
+  const genRef = useRef(0);
 
   const [faces, setFaces] = useState<number[][]>(SOLVED_FACES);
   const [turn, setTurn] = useState<CubeTurn | null>(null);
@@ -59,10 +68,102 @@ export function RubiksPlayer({ missionId, modelId, envId = "RubiksCube-v0" }: Pr
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [policyTelemetry, setPolicyTelemetry] = useState<PolicyTelemetry | null>(null);
+  const [viewResetToken, setViewResetToken] = useState(0);
+
+  // Long enough that camera → pause → layer turn is visible; queue absorbs WS fps.
+  const turnMs = Math.min(450, Math.max(220, Math.round(850 / playSpeed)));
+  const SOLVED_HOLD_MS = 1200;
+
+  const applyHud = useCallback((frame: Frame) => {
+    const isSolved = Boolean(frame.solved) || Boolean(frame.done && frame.heuristic === 0);
+    if (frame.step !== undefined) setStep(frame.step);
+    if (frame.episode) setEpisode(frame.episode);
+    if (frame.heuristic !== undefined) setHeuristic(frame.heuristic);
+    if (frame.scramble_moves !== undefined) setScramble(frame.scramble_moves);
+    if (frame.episode_reward !== undefined) setReward(frame.episode_reward);
+    setSolved(isSolved);
+    if (frame.q_values || frame.action_probs || frame.selected_action) {
+      setPolicyTelemetry({
+        q_values: frame.q_values,
+        action_probs: frame.action_probs,
+        entropy: frame.entropy,
+        selected_action: frame.selected_action,
+      });
+    }
+  }, []);
+
+  const drainQueue = useCallback(() => {
+    if (busyRef.current) return;
+    const frame = queueRef.current.shift();
+    if (!frame) return;
+
+    const gen = genRef.current;
+    busyRef.current = true;
+    const nextFaces =
+      frame.faces ??
+      (frame.grid && frame.grid.length >= 54 ? facesFromGrid(frame.grid) : []);
+    const hasTurn =
+      frame.prev_faces?.length === 6 && typeof frame.move === "number";
+
+    applyHud(frame);
+
+    const isSolved =
+      Boolean(frame.solved) || Boolean(frame.done && frame.heuristic === 0);
+
+    const afterMove = () => {
+      if (gen !== genRef.current) return;
+      if (isSolved) {
+        setViewResetToken((n) => n + 1);
+        window.setTimeout(() => {
+          if (gen !== genRef.current) return;
+          busyRef.current = false;
+          drainQueue();
+        }, SOLVED_HOLD_MS);
+      } else {
+        busyRef.current = false;
+        drainQueue();
+      }
+    };
+
+    if (hasTurn) {
+      const from = frame.prev_faces as number[][];
+      // Keep stickers on the pre-move pose until the 3D sequence finishes.
+      setFaces(from);
+      setTurn({ id: ++turnSeq.current, move: frame.move as number, from });
+      setLastMove(MOVE_NAMES[frame.move as number] ?? frame.selected_action ?? "");
+      const budget = rubiksMoveBudgetMs(
+        Math.min(450, Math.max(220, Math.round(850 / playSpeedRef.current))),
+      );
+      window.setTimeout(() => {
+        if (gen !== genRef.current) return;
+        if (nextFaces.length === 6) setFaces(nextFaces);
+        setTurn(null);
+        afterMove();
+      }, budget);
+    } else {
+      if (nextFaces.length === 6) setFaces(nextFaces);
+      setTurn(null);
+      setLastMove(frame.selected_action ?? "");
+      if (isSolved) {
+        afterMove();
+      } else {
+        busyRef.current = false;
+        // Brief beat so non-move frames don't flash past.
+        window.setTimeout(() => {
+          if (gen !== genRef.current) return;
+          drainQueue();
+        }, 40);
+      }
+    }
+  }, [applyHud]);
 
   const stop = useCallback(() => {
+    genRef.current += 1;
     wsRef.current?.close();
     wsRef.current = null;
+    queueRef.current = [];
+    busyRef.current = false;
+    setTurn(null);
     setPlaying(false);
     setLoading(false);
   }, []);
@@ -72,6 +173,9 @@ export function RubiksPlayer({ missionId, modelId, envId = "RubiksCube-v0" }: Pr
     setError(null);
     setLoading(true);
     setPlaySpeed(speed);
+    playSpeedRef.current = speed;
+    queueRef.current = [];
+    busyRef.current = false;
 
     const ws = new WebSocket(policyPlayUrl({ modelId, missionId }, envId, speed));
     wsRef.current = ws;
@@ -84,33 +188,8 @@ export function RubiksPlayer({ missionId, modelId, envId = "RubiksCube-v0" }: Pr
     ws.onmessage = (e) => {
       const frame: Frame = JSON.parse(e.data as string);
       if (frame.type === "frame") {
-        const nextFaces =
-          frame.faces ??
-          (frame.grid && frame.grid.length >= 54 ? facesFromGrid(frame.grid) : []);
-        const isSolved = Boolean(frame.solved) || Boolean(frame.done && frame.heuristic === 0);
-        if (nextFaces.length === 6) setFaces(nextFaces);
-        if (frame.prev_faces?.length === 6 && typeof frame.move === "number") {
-          setTurn({ id: ++turnSeq.current, move: frame.move, from: frame.prev_faces });
-          setLastMove(MOVE_NAMES[frame.move] ?? frame.selected_action ?? "");
-        } else {
-          setTurn(null);
-          setLastMove(frame.selected_action ?? "");
-        }
-
-        if (frame.step !== undefined) setStep(frame.step);
-        if (frame.episode) setEpisode(frame.episode);
-        if (frame.heuristic !== undefined) setHeuristic(frame.heuristic);
-        if (frame.scramble_moves !== undefined) setScramble(frame.scramble_moves);
-        if (frame.episode_reward !== undefined) setReward(frame.episode_reward);
-        setSolved(isSolved);
-        if (frame.q_values || frame.action_probs || frame.selected_action) {
-          setPolicyTelemetry({
-            q_values: frame.q_values,
-            action_probs: frame.action_probs,
-            entropy: frame.entropy,
-            selected_action: frame.selected_action,
-          });
-        }
+        queueRef.current.push(frame);
+        drainQueue();
       } else if (frame.type === "error") {
         setError(frame.message ?? "Inference error");
         stop();
@@ -127,12 +206,9 @@ export function RubiksPlayer({ missionId, modelId, envId = "RubiksCube-v0" }: Pr
       setLoading(false);
       wsRef.current = null;
     };
-  }, [missionId, modelId, envId, speed, stop]);
+  }, [missionId, modelId, envId, speed, stop, drainQueue]);
 
   useEffect(() => () => { wsRef.current?.close(); }, []);
-
-  // Finish each turn a little before the next frame arrives (frames come every 1000 / fps ms).
-  const turnMs = Math.min(450, Math.max(40, Math.round(850 / playSpeed)));
 
   return (
     <div className="bg-[#1e293b] border border-[rgba(20,184,166,0.15)] rounded-lg p-5 space-y-4">
@@ -177,7 +253,14 @@ export function RubiksPlayer({ missionId, modelId, envId = "RubiksCube-v0" }: Pr
       </div>
 
       <div className="flex flex-col md:flex-row items-center justify-center gap-6 my-1">
-        <RubiksCube3D faces={faces} turn={turn} turnMs={turnMs} solved={solved} />
+        <RubiksCube3D
+          faces={faces}
+          turn={turn}
+          turnMs={turnMs}
+          viewResetToken={viewResetToken}
+        />
+        {/* Sync with 3D: during a turn the 3D shows prev faces while the layer rotates. */}
+        <RubiksCubeNet faces={turn?.from ?? faces} />
 
         <div className="flex flex-col gap-3.5 w-full md:w-44 shrink-0">
           {error && (

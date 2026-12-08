@@ -101,6 +101,39 @@ const CUBIES: CubieDef[] = (() => {
 
 const DEFAULT_VIEW = { rx: -28, ry: -38 };
 
+/**
+ * Camera aim that favors the turning face without going flat-on (that looks 2D).
+ * Each view keeps ~25–35° of secondary tilt so two neighboring faces stay visible.
+ */
+const VIEW_FOR_FACE: { rx: number; ry: number }[] = [
+  { rx: -55, ry: -32 }, // U — look down, still show F+R
+  { rx: 55, ry: -32 }, // D — look up from below, still show F+R
+  { rx: -28, ry: -28 }, // F — front-biased isometric (near default)
+  { rx: -28, ry: 152 }, // B — back-biased isometric
+  { rx: -28, ry: 55 }, // L — left-biased isometric
+  { rx: -28, ry: -55 }, // R — right-biased isometric
+];
+
+function shortestRy(from: number, to: number): number {
+  let delta = ((to - from) % 360 + 540) % 360 - 180;
+  return from + delta;
+}
+
+/** Camera settle duration (must match RubiksPlayer move budget). */
+export function rubiksViewMs(turnMs: number): number {
+  return Math.min(320, Math.max(220, Math.round(turnMs)));
+}
+
+/** Hold after the camera settles, before the layer turns. */
+export function rubiksPauseMs(turnMs: number): number {
+  return Math.min(200, Math.max(140, Math.round(turnMs * 0.7)));
+}
+
+/** Full move: aim camera → pause → layer turn. */
+export function rubiksMoveBudgetMs(turnMs: number): number {
+  return rubiksViewMs(turnMs) + rubiksPauseMs(turnMs) + turnMs + 40;
+}
+
 /** One animated turn: the cube as it was before the move, and the move (0..11, see MOVE_NAMES). */
 export interface CubeTurn {
   id: number;
@@ -113,36 +146,78 @@ interface Props {
   turn?: CubeTurn | null;
   /** Duration of the turn animation in ms. */
   turnMs?: number;
-  solved?: boolean;
+  /** Bump to ease the camera back to the default isometric view. */
+  viewResetToken?: number;
 }
 
-export function RubiksCube3D({ faces, turn = null, turnMs = 200, solved = false }: Props) {
+export function RubiksCube3D({
+  faces,
+  turn = null,
+  turnMs = 200,
+  viewResetToken = 0,
+}: Props) {
   const [view, setView] = useState(DEFAULT_VIEW);
   const [dragging, setDragging] = useState(false);
+  const [viewEasing, setViewEasing] = useState(false);
   const [anim, setAnim] = useState<{ turn: CubeTurn; go: boolean } | null>(null);
   const last = useRef<{ x: number; y: number } | null>(null);
+  const draggingRef = useRef(false);
 
-  // Show the cube as it was before the move while the layer turns, then switch to the new
-  // state with the turn reset to zero. The two renderings are identical, so there is no jump.
+  useEffect(() => {
+    if (!viewResetToken) return;
+    setView((v) => ({
+      rx: DEFAULT_VIEW.rx,
+      ry: shortestRy(v.ry, DEFAULT_VIEW.ry),
+    }));
+    setViewEasing(true);
+    const t = window.setTimeout(() => setViewEasing(false), 320);
+    return () => window.clearTimeout(t);
+  }, [viewResetToken]);
+
+  // Sequence: aim camera → pause → layer turn. Hold pre-move stickers until the
+  // layer finishes so there is no jump. Do not overlap camera and turn.
   useEffect(() => {
     if (!turn) {
       setAnim(null);
       return;
     }
-    if (typeof window !== "undefined" && window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) {
+    const reduce =
+      typeof window !== "undefined" &&
+      window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+    const face = Math.floor(turn.move / 2);
+    const target = VIEW_FOR_FACE[face] ?? DEFAULT_VIEW;
+    const settle = draggingRef.current || reduce ? 0 : rubiksViewMs(turnMs);
+    const pause = settle > 0 ? rubiksPauseMs(turnMs) : 0;
+    let raf1 = 0;
+    let raf2 = 0;
+
+    if (!draggingRef.current) {
+      setView((v) => ({ rx: target.rx, ry: shortestRy(v.ry, target.ry) }));
+      setViewEasing(!reduce && settle > 0);
+    }
+    if (reduce) {
       setAnim(null);
       return;
     }
+
+    // Hold at pre-move pose through camera + pause; only then spin the layer.
     setAnim({ turn, go: false });
-    let raf2 = 0;
-    const raf1 = requestAnimationFrame(() => {
-      raf2 = requestAnimationFrame(() => setAnim({ turn, go: true }));
-    });
-    const done = window.setTimeout(() => setAnim(null), turnMs + 30);
+    const startLayer = window.setTimeout(() => {
+      raf1 = requestAnimationFrame(() => {
+        raf2 = requestAnimationFrame(() => setAnim({ turn, go: true }));
+      });
+    }, settle + pause);
+    const done = window.setTimeout(
+      () => setAnim(null),
+      settle + pause + turnMs + 30,
+    );
+    const easeOff = window.setTimeout(() => setViewEasing(false), settle + 40);
     return () => {
       cancelAnimationFrame(raf1);
       cancelAnimationFrame(raf2);
+      window.clearTimeout(startLayer);
       window.clearTimeout(done);
+      window.clearTimeout(easeOff);
     };
   }, [turn, turnMs]);
 
@@ -153,6 +228,8 @@ export function RubiksCube3D({ faces, turn = null, turnMs = 200, solved = false 
       // Capture is best-effort; dragging still works while the pointer stays over the cube.
     }
     last.current = { x: e.clientX, y: e.clientY };
+    draggingRef.current = true;
+    setViewEasing(false);
     setDragging(true);
   }, []);
 
@@ -166,6 +243,7 @@ export function RubiksCube3D({ faces, turn = null, turnMs = 200, solved = false 
 
   const endDrag = useCallback(() => {
     last.current = null;
+    draggingRef.current = false;
     setDragging(false);
   }, []);
 
@@ -174,6 +252,7 @@ export function RubiksCube3D({ faces, turn = null, turnMs = 200, solved = false 
   const ccw = anim ? anim.turn.move % 2 === 1 : false;
   const go = anim?.go ?? false;
   const angle = go ? (ccw ? -CW_TURN[moving].deg : CW_TURN[moving].deg) : 0;
+  const viewMs = rubiksViewMs(turnMs);
 
   const cubies = useMemo(
     () =>
@@ -254,18 +333,15 @@ export function RubiksCube3D({ faces, turn = null, turnMs = 200, solved = false 
             height: 0,
             transformStyle: "preserve-3d",
             transform: `rotateX(${view.rx}deg) rotateY(${view.ry}deg)`,
+            transition:
+              viewEasing && !dragging
+                ? `transform ${viewMs}ms cubic-bezier(0.4, 0, 0.2, 1)`
+                : "none",
           }}
         >
           {cubies}
         </div>
 
-        {solved && (
-          <div className="absolute inset-x-0 bottom-3 flex justify-center pointer-events-none">
-            <span className="text-xs font-mono font-bold tracking-widest text-emerald-300 bg-emerald-500/15 border border-emerald-500/30 rounded px-2 py-0.5">
-              SOLVED
-            </span>
-          </div>
-        )}
       </div>
 
       <div className="flex items-center gap-3 text-[10px] text-[#64748b]">
@@ -278,6 +354,68 @@ export function RubiksCube3D({ faces, turn = null, turnMs = 200, solved = false 
           Reset view
         </button>
       </div>
+    </div>
+  );
+}
+
+const NET_FACE_NAMES = ["U", "D", "F", "B", "L", "R"] as const;
+const NET_CELL = 14;
+const NET_GAP = 2;
+
+/** Cross net of all six faces: U on top, L F R B across, D under F. */
+export function RubiksCubeNet({ faces }: { faces: number[][] }) {
+  const faceTile = (face: number) => {
+    const stickers = faces[face] ?? Array(9).fill(face);
+    return (
+      <div key={face} className="flex flex-col items-center gap-0.5">
+        <div
+          className="grid grid-cols-3 rounded-sm bg-[#0b1220] p-[2px]"
+          style={{ gap: NET_GAP, width: NET_CELL * 3 + NET_GAP * 2 + 4 }}
+          aria-label={`${NET_FACE_NAMES[face]} face`}
+        >
+          {stickers.map((colorIdx, i) => (
+            <div
+              key={i}
+              style={{
+                width: NET_CELL,
+                height: NET_CELL,
+                borderRadius: 2,
+                background: FACE_COLORS[colorIdx] ?? FACE_COLORS[face],
+                boxShadow: "inset 0 0 0 1px rgba(15,23,42,0.35)",
+              }}
+            />
+          ))}
+        </div>
+        <span className="text-[9px] font-mono text-[#64748b] leading-none">{NET_FACE_NAMES[face]}</span>
+      </div>
+    );
+  };
+
+  return (
+    <div className="flex flex-col items-center gap-2 select-none">
+      <div
+        className="relative rounded-lg bg-[#0f172a] border border-[rgba(20,184,166,0.12)] px-3 py-2.5"
+        role="img"
+        aria-label="Rubik's Cube face net, all six faces"
+      >
+        <div
+          className="grid gap-1.5"
+          style={{
+            gridTemplateColumns: "repeat(4, auto)",
+            gridTemplateRows: "repeat(3, auto)",
+            justifyItems: "center",
+            alignItems: "center",
+          }}
+        >
+          <div style={{ gridColumn: 2, gridRow: 1 }}>{faceTile(0)}</div>
+          <div style={{ gridColumn: 1, gridRow: 2 }}>{faceTile(4)}</div>
+          <div style={{ gridColumn: 2, gridRow: 2 }}>{faceTile(2)}</div>
+          <div style={{ gridColumn: 3, gridRow: 2 }}>{faceTile(5)}</div>
+          <div style={{ gridColumn: 4, gridRow: 2 }}>{faceTile(3)}</div>
+          <div style={{ gridColumn: 2, gridRow: 3 }}>{faceTile(1)}</div>
+        </div>
+      </div>
+      <span className="text-[10px] text-[#64748b]">All faces</span>
     </div>
   );
 }
