@@ -2421,6 +2421,8 @@ def test_canonicalize_algorithm_aliases():
     assert canonicalize_algorithm("SB3 PPO") == "PPO"
     assert canonicalize_algorithm("ppo") == "PPO"
     assert canonicalize_algorithm("SB3 DQN") == "DQN"
+    assert canonicalize_algorithm("custom_actor_critic") == "ActorCritic"
+    assert canonicalize_algorithm("Actor-Critic") == "ActorCritic"
     assert canonicalize_algorithm("") == ""
     assert canonicalize_algorithm("UNKNOWN_ALGO") == "UNKNOWN_ALGO"
 

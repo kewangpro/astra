@@ -325,6 +325,8 @@ Where training runs.
 
 **AstraEval** owns authoritative mission gates when `suite_id@rev` is stamped: `suite.run(ckpt) → {primary, case_ids}`, suite ceilings at create, FailSlice emit into AstraData, and **Gym** tournament seeds (`2000 + ep`). On `/models/{id}`, Gym policies play from that checkpoint's `train_config` env (same table the Gym tournament uses). Routing / NLP LoRA cards use a Mini-backed prompt playground (`POST /registry/models/{id}/infer`); their Head-to-Head arena ranks registered suite metrics (`pass_rate` / `eval_loss`), not live rollouts. Search-based checkpoints (`trainer_type.txt` = `autodidactic_value`) have no policy, so they play by beam search over `value_net.pt` and score solved or not in the tournament. Arcade **benchmark / stress** helpers remain for introspection outside suite-gated missions. **Saliency** and a **policy auditor** (action distribution, entropy) explain Gym play pages.
 
+**Registry names.** Disk auto-sync (`_auto_sync_disk_checkpoints` and the tournament fallback) labels Gym rows `{Algo} {EnvId} ({mission8})`. `_algo_label_for_checkpoint` prefers `best_model_algo.txt`, else `canonicalize_algorithm` on `train_config.algorithm` (`SB3 PPO` → `PPO`, `custom_actor_critic` / `Actor-Critic` → `ActorCritic`). LoRA cards are registered manually as `astra-…` (no adapter auto-sync).
+
 ### 2.9. Resilience
 
 - **Safety critic** — GAN-style review of the plan before execute.

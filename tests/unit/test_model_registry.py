@@ -457,6 +457,56 @@ def test_mission_id_from_model_metadata_and_path():
     assert mission_id_from_model(rec) is None
 
 
+def test_algo_label_prefers_tag_and_canonicalizes(tmp_path):
+    """Registry names must not echo raw plan labels like SB3 PPO / custom_actor_critic."""
+    from backend.routers.registry import _algo_label_for_checkpoint
+
+    ckpt = tmp_path / "checkpoints"
+    ckpt.mkdir()
+    assert _algo_label_for_checkpoint(str(ckpt), {"algorithm": "SB3 PPO"}) == "PPO"
+    assert _algo_label_for_checkpoint(str(ckpt), {"algorithm": "custom_actor_critic"}) == "ActorCritic"
+
+    (ckpt / "best_model_algo.txt").write_text("ActorCritic\n")
+    assert _algo_label_for_checkpoint(str(ckpt), {"algorithm": "SB3 PPO"}) == "ActorCritic"
+
+
+@pytest.mark.asyncio
+async def test_auto_sync_canonicalizes_registry_name(tmp_path, monkeypatch):
+    import json
+    from backend.config import settings
+    from backend.routers.registry import _auto_sync_disk_checkpoints
+
+    monkeypatch.setattr(settings, "data_path", str(tmp_path))
+    mid = "3e541012-aaaa-bbbb-cccc-dddddddddddd"
+    ckpt = tmp_path / "missions" / mid / "checkpoints"
+    ckpt.mkdir(parents=True)
+    (ckpt / "train_config.json").write_text(json.dumps({
+        "env_id": "MinAtar-Asteroids-v0", "algorithm": "SB3 PPO",
+    }))
+    (ckpt / "best_model.zip").write_bytes(b"zip")
+
+    db = AsyncMock()
+    empty = MagicMock()
+    empty.all = MagicMock(return_value=[])
+    result = MagicMock()
+    result.scalars = MagicMock(return_value=empty)
+    db.execute = AsyncMock(return_value=result)
+    db.add = MagicMock()
+    db.commit = AsyncMock()
+
+    with patch(
+        "backend.routers.registry._alive_mission_ids",
+        new_callable=AsyncMock,
+        return_value={mid},
+    ):
+        with patch("backend.routers.registry._refresh_model_scores_from_disk", new_callable=AsyncMock):
+            await _auto_sync_disk_checkpoints(db)
+
+    db.add.assert_called_once()
+    rec = db.add.call_args[0][0]
+    assert rec.name == "PPO MinAtar-Asteroids-v0 (3e541012)"
+
+
 @pytest.mark.asyncio
 async def test_auto_sync_skips_deleted_mission_dir(tmp_path, monkeypatch):
     import json

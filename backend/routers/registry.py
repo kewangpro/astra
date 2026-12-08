@@ -48,6 +48,26 @@ def _missions_dir() -> str:
     return os.path.join(settings.data_path, "missions")
 
 
+def _algo_label_for_checkpoint(ckpt_dir: str, cfg: dict) -> str:
+    """Stable Gym registry / tournament label for a checkpoint dir.
+
+    Prefer ``best_model_algo.txt`` (written at save time) over
+    ``train_config.algorithm`` (plan label, historically ``SB3 PPO`` /
+    ``custom_actor_critic``), then canonicalize aliases.
+    """
+    from backend.agent.code_generator import canonicalize_algorithm
+
+    tagged = ""
+    algo_file = os.path.join(ckpt_dir, "best_model_algo.txt")
+    if os.path.isfile(algo_file):
+        try:
+            tagged = open(algo_file).read().strip()
+        except Exception:
+            tagged = ""
+    raw = tagged or str(cfg.get("algorithm") or "RL")
+    return canonicalize_algorithm(raw) or raw or "RL"
+
+
 def mission_id_from_model(record: ModelRecord) -> Optional[str]:
     """Mission UUID stored on the record, or parsed from data/missions/<id>/..."""
     meta = record.extra_metadata or {}
@@ -264,9 +284,9 @@ async def _auto_sync_disk_checkpoints(db: AsyncSession) -> None:
             if m_id not in alive:
                 continue
             env_id = cfg.get("env_id")
-            algo = cfg.get("algorithm", "RL")
             if not env_id:
                 continue
+            algo = _algo_label_for_checkpoint(ckpt_dir, cfg)
 
             for fn in ("best_model.zip", "best_model.pth"):
                 p = canonical_checkpoint_path(os.path.join(ckpt_dir, fn))
@@ -642,7 +662,7 @@ async def run_tournament(payload: TournamentRequest, db: AsyncSession = Depends(
                         m_id = os.path.basename(os.path.dirname(ckpt_dir))
                         if m_id not in alive:
                             continue
-                        algo = cfg.get("algorithm", "RL")
+                        algo = _algo_label_for_checkpoint(ckpt_dir, cfg)
                         for fn in ("best_model.zip", "best_model.pth", "last_model.zip"):
                             p = os.path.join(ckpt_dir, fn)
                             if os.path.exists(p):
@@ -673,7 +693,7 @@ async def run_tournament(payload: TournamentRequest, db: AsyncSession = Depends(
                             m_id = os.path.basename(os.path.dirname(ckpt_dir))
                             if m_id not in alive:
                                 continue
-                            algo = cfg.get("algorithm", "RL")
+                            algo = _algo_label_for_checkpoint(ckpt_dir, cfg)
                             iter_dir = os.path.join(ckpt_dir, "iter")
                             if os.path.isdir(iter_dir):
                                 for iter_f in sorted(os.listdir(iter_dir), reverse=True):

@@ -2421,7 +2421,7 @@ class LoopStateMachine:
         ("LOOKAHEAD_DQN", r"\bLOOKAHEAD[_\s-]?DQN\b"),
         ("LOOKAHEAD_PPO", r"\bLOOKAHEAD[_\s-]?PPO\b"),
         ("LOOKAHEAD_A2C", r"\bLOOKAHEAD[_\s-]?A2C\b"),
-        ("Actor-Critic", r"\bactor[_\s-]?critic\b"),
+        ("ActorCritic", r"\bactor[_\s-]?critic\b"),
         ("PPO", r"\b(?:SB3\s+)?PPO\b"),
         ("DQN", r"\b(?:SB3\s+)?DQN\b"),
         ("A2C", r"\b(?:SB3\s+)?A2C\b"),

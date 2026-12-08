@@ -2422,7 +2422,9 @@ _ALGO_CANONICAL: dict[str, str] = {
     "SB3 A2C": "A2C",
     "SAC": "SAC",
     "TD3": "TD3",
-    "ACTOR CRITIC": "Actor-Critic",
+    # Match best_model_algo.txt / registry display ("ActorCritic Tetris-v0 (…)").
+    "ACTOR CRITIC": "ActorCritic",
+    "CUSTOM ACTOR CRITIC": "ActorCritic",
     "LOOKAHEAD DQN": "LOOKAHEAD_DQN",
     "LOOKAHEAD PPO": "LOOKAHEAD_PPO",
     "LOOKAHEAD A2C": "LOOKAHEAD_A2C",
