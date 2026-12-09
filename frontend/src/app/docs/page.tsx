@@ -120,17 +120,17 @@ const TASKS: Task[] = [
     id: "continued-pre-training",
     task: "Continued pre-training",
     summary:
-      "AstraPreTrain trains on raw corpus text. CPT is offline full-sequence cross-entropy: every token of a {\"text\"} document is a target, and the goal metric is held-out eval loss. RPT is online GRPO on prefixes: the reward is 1 only when the predicted continuation is an exact token-boundary prefix of the ground-truth text. RPT reuses AstraRL collect_group and grpo_math. Routing GRPO stays mlx_grpo_routing.",
+      "AstraPreTrain trains on raw {\"text\"} corpora (local JSONL or versioned AstraData dataset_id@rev such as rpt_gsm8k@1 / cpt_wikitext@1; missing custom paths fail loudly instead of falling back to smoke data). CPT is offline full-sequence cross-entropy with optional sequence chunking/packing and lowest-Val-loss best/ selection. RPT is online GRPO on token-boundary corpus prefixes (with optional top-K Shannon entropy filtering): reward is 1 only when the predicted span is an exact byte-level token-boundary prefix of the ground-truth text. RPT reuses AstraRL collect_group (within-group advantages, DAPO clip-higher) and grpo_math. Routing GRPO stays mlx_grpo_routing.",
     algorithms: [
       {
         name: "CPT",
         taskType: "cpt",
-        body: "Offline: LoRA cross-entropy on raw corpus text with the prompt unmasked (AstraPreTrain mlx_cpt). The goal metric is held-out eval_loss, the same tail as SFT. Chat prompt/completion fitting stays on the SFT worker.",
+        body: "Offline: LoRA cross-entropy on raw corpus text with the prompt unmasked, optional sequence packing (--pack-sequences), and lowest-Val-loss best/ checkpointing (AstraPreTrain mlx_cpt). Goal metric is held-out eval_loss. Chat prompt/completion fitting stays on SFT.",
       },
       {
         name: "RPT",
         taskType: "rpt",
-        body: "Online: sample a group of think-then-predict traces for a corpus prefix and update LoRA with GRPO (AstraPreTrain mlx_rpt). The goal metric is held-out reward rate.",
+        body: "Online: sample a group of <think>...</think> + <prediction>...</prediction> traces on token-boundary (optionally entropy-filtered) corpus prefixes and update LoRA with within-group GRPO + DAPO clip-higher (AstraPreTrain mlx_rpt). Goal metric is held-out reward_rate (tournament suite rpt_prefix).",
       },
     ],
   },

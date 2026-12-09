@@ -1,4 +1,4 @@
-"""Prefix-match reward for reinforcement pre-training.
+"""Prefix-match reward for reinforcement pre-training (arXiv:2506.08007).
 
 Reward is 1 only when the predicted continuation is a byte-for-byte prefix of
 the ground-truth continuation and its byte length lands on a token boundary.
@@ -6,7 +6,21 @@ Anything else — a wrong token, or a cut in the middle of a token — is 0.
 """
 from __future__ import annotations
 
-from typing import Iterable, Optional, Sequence
+import re
+from typing import Any, Iterable, Optional, Sequence
+
+_PREDICTION_TAG_RE = re.compile(
+    r"<prediction>(.*?)</prediction>", re.IGNORECASE | re.DOTALL,
+)
+_PREDICTION_LABEL_RE = re.compile(r"PREDICTION\s*:", re.IGNORECASE)
+
+
+def encode_no_special(tokenizer: Any, text: str) -> list[int]:
+    """Encode ``text`` without inserting BOS/EOS special tokens when supported."""
+    try:
+        return list(tokenizer.encode(text, add_special_tokens=False))
+    except TypeError:
+        return list(tokenizer.encode(text))
 
 
 def boundary_lengths(token_pieces: Sequence[str]) -> set[int]:
@@ -44,20 +58,42 @@ def prefix_match_reward(
 
 
 def extract_prediction(completion: str) -> str:
-    """Text the model offers as the next span.
+    """Text the model offers as the next span, preserving meaningful leading spaces.
 
-    Prefer the span after a closing think tag. Otherwise the last non-empty line.
+    Resolution order:
+    1. Content inside the last ``<prediction>...</prediction>`` tag (verbatim).
+    2. Text after the last closing ``</think>`` tag (leading/trailing newlines
+       trimmed, leading spaces on the prediction line preserved so BPE/SP
+       space-prefixed tokens like ``" world"`` can match byte-for-byte).
+    3. Text after the last ``PREDICTION:`` marker if present.
+    4. Last non-empty line (preserving leading spaces, trimming ``\\r\\n``).
     """
     text = completion or ""
+    tag_matches = list(_PREDICTION_TAG_RE.finditer(text))
+    if tag_matches:
+        inner = tag_matches[-1].group(1)
+        return inner.strip("\r\n")
+
     lower = text.lower()
     close = lower.rfind("</think>")
     if close >= 0:
         text = text[close + len("</think>"):]
+
+    label_matches = list(_PREDICTION_LABEL_RE.finditer(text))
+    if label_matches:
+        after_label = text[label_matches[-1].end():]
+        # Strip newlines right after the label; keep spaces on the prediction line
+        # unless there is a single space directly after ``PREDICTION:`` on the
+        # same line and nothing else distinguishes it from formatting.
+        lines = [ln.rstrip("\r\n") for ln in after_label.splitlines() if ln.strip()]
+        if lines:
+            return lines[-1]
+
     for line in reversed(text.splitlines()):
-        stripped = line.strip()
-        if stripped:
-            return stripped
-    return text.strip()
+        cleaned = line.rstrip("\r\n")
+        if cleaned.strip():
+            return cleaned
+    return text.strip("\r\n")
 
 
 def pieces_from_token_ids(

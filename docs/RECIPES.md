@@ -34,7 +34,7 @@ Not every recipe uses every field.
 | `metric_ceiling` | Upper bound used for normalization and the metric-gap display. |
 | `eval_lookahead` | Optional. Greedy lookahead depth for goal eval and play; default 0 (policy only). |
 | `autodidactic` | Optional. Settings block for `trainer_type: autodidactic_value` (§4.5). |
-| `dataset_id`/`dataset_rev`, `eval_suite`/`suite_rev` | Pinned data and eval (AstraData / AstraEval), used by `hstu_ml1m_v1`. |
+| `dataset_id`/`dataset_rev`, `eval_suite`/`suite_rev` | Pinned data and eval (AstraData / AstraEval), used by `hstu_ml1m_v1` and `rpt_reasoning_v1`. |
 | `provenance` | Where the values came from, for example a mission id and its best score. |
 
 ---
@@ -80,8 +80,8 @@ flowchart LR
 | `rpt`, `cpt` | `rpt_smoke_v1`, `cpt_smoke_v1` |
 
 Recipes **without** a default mapping are reached by name: `rubiks_ppo_deep_v1`, `rubiks_ppo_gated_v1`,
-`rubiks_autodidactic_v1`, `reasoning_star_v1`, `reasoning_star_smoke_v1`, `sft_llama_lora_v1`, and
-`agent_gym_agrpo_smoke_v1` (the last is also in the map by its own stem). Dispatch one with
+`rubiks_autodidactic_v1`, `reasoning_star_v1`, `reasoning_star_smoke_v1`, `sft_llama_lora_v1`,
+`rpt_reasoning_v1`, and `agent_gym_agrpo_smoke_v1` (the last two are also in the map by their own stems). Dispatch one with
 `POST /recipes/{name}/dispatch`, which accepts `goal`, `target_metric`, and `use_case` and creates an auto-started mission.
 
 **Precedence when a recipe and a plan disagree:**
@@ -120,7 +120,7 @@ Only auto-crystallized records can be deleted from the library. Hand-written YAM
 
 ## 4. The recipes
 
-27 platform recipes in five families. [§4.0](#40-environment-reference-rl-games) documents the action space,
+28 platform recipes in five families. [§4.0](#40-environment-reference-rl-games) documents the action space,
 observation, reward, and episode rules of every RL environment they train on.
 
 | Family | Recipes |
@@ -129,7 +129,7 @@ observation, reward, and episode rules of every RL environment they train on.
 | [Tetris, 2048, MinAtar, Grid Pac-Man](#42-tetris-2048-minatar-grid-pac-man) | `tetris_actor_critic_v1`, `game2048_dqn_v1`, `game2048_lookahead_dqn_v1`, six MinAtar DQN recipes, `grid_pacman_dqn_v1` |
 | [Rubik's Cube](#43-rubiks-cube) | `rubiks_dqn_v1`, `rubiks_ppo_v1`, `rubiks_ppo_deep_v1`, `rubiks_ppo_gated_v1`, `rubiks_autodidactic_v1` |
 | [Agentic](#44-agentic) | `agent_gym_ppo_v1`, `agent_gym_agrpo_v1`, `agent_gym_agrpo_smoke_v1` |
-| [Language-model, pretraining, retrieval](#45-language-model-pretraining-recommender) | `mlx_lora_v1`, `sft_llama_lora_v1`, `reasoning_star_v1`, `reasoning_star_smoke_v1`, `cpt_smoke_v1`, `rpt_smoke_v1`, `hstu_ml1m_v1` |
+| [Language-model, pretraining, retrieval](#45-language-model-pretraining-recommender) | `mlx_lora_v1`, `sft_llama_lora_v1`, `reasoning_star_v1`, `reasoning_star_smoke_v1`, `cpt_smoke_v1`, `rpt_smoke_v1`, `rpt_reasoning_v1`, `hstu_ml1m_v1` |
 
 ### 4.0 Environment reference (RL games)
 
@@ -516,6 +516,7 @@ block holds the settings:
 | `reasoning_star_smoke_v1` | `star` | same, 2 iterations | `pass_rate` ≥ 0.01 | Wiring check |
 | `cpt_smoke_v1` | `cpt` (`mlx_cpt`) | `gemma-3-1b-it-4bit`; `cpt_smoke.jsonl` | `eval_loss` ≤ 10 | Full-sequence cross-entropy on a handful of `{"text"}` documents (1 iteration) |
 | `rpt_smoke_v1` | `rpt` (`mlx_rpt`) | `gemma-3-1b-it-4bit`; `rpt_smoke.jsonl` | `reward_rate` ≥ 0.01 | A handful of text prefixes, 2 generations each, short completions (1 iteration) |
+| `rpt_reasoning_v1` | `rpt` (`mlx_rpt`) | `DeepSeek-R1-Distill-Qwen-1.5B-4bit`; `rpt_gsm8k@1` | `reward_rate` ≥ 0.35 | Entropy-filtered prefix GRPO ($G=4$, `max_tokens=256`, DAPO clip-higher `[0.2, 0.28]`, 4 prefixes/step) |
 | `hstu_ml1m_v1` (v1.2.0) | `hstu` | MovieLens-1M | `hr_at_10` ≥ 0.05 (0.35) | From-scratch HSTU next-item model |
 
 - **`mlx_lora_v1`:** LoRA rank 8, scale 20, 16 layers, lr 1e-5, 600 iterations, batch 1, max sequence 2560,
@@ -527,6 +528,13 @@ block holds the settings:
   `k_samples` 4 rationales per case (temperature 1.0); failed direct rollouts are retried with a hinted prompt
   (`rationalize_temp` 0.8, via `rationalize_hint`). 40 iterations. Bind
   `use_case=demo_reasoning` at mission creation; it is a platform demo, not a product routing recipe.
+- **`rpt_reasoning_v1`:** Reinforcement Pre-Training (arXiv:2506.08007) on `DeepSeek-R1-Distill-Qwen-1.5B-4bit`.
+  Fueled by AstraData `dataset_id: rpt_gsm8k`, `dataset_rev: 1` (frozen GSM8K math traces; no silent fallback to smoke
+  data). Filters corpus token positions via top-16 Shannon entropy (`proxy_model: self`, `entropy_threshold: 0.5`, up to 4
+  positions/doc), samples $G=4$ think-then-predict rollouts (`max_tokens: 256`, `temp: 0.8`, `dynamic_sample_retries: 2`),
+  and updates 8 LoRA layers (`rank: 16`) with within-group GRPO advantages, DAPO clip-higher (`[0.2, 0.28]`), 4
+  prefixes/step gradient accumulation, and `max_grad_norm: 1.0`. Pivots may adjust `temp`, `num_generations`, and
+  `dynamic_sample_retries`.
 - **Smoke recipes** (`*_smoke_v1`): trivially low targets and 1 to 2 iterations on a 1B model. Use them to verify
   the pipeline, never to judge quality.
 - **`hstu_ml1m_v1`:** HSTU (`d_model` 64, 2 layers, 2 heads, `max_len` 50, dropout 0.1) trained from scratch with

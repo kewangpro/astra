@@ -2626,6 +2626,7 @@ _ENV_RECIPE: dict = {
     "ensemble_star_v1": "ensemble_star_v1.yaml",
     "rpt": "rpt_smoke_v1.yaml",
     "rpt_smoke_v1": "rpt_smoke_v1.yaml",
+    "rpt_reasoning_v1": "rpt_reasoning_v1.yaml",
     "cpt": "cpt_smoke_v1.yaml",
     "cpt_smoke_v1": "cpt_smoke_v1.yaml",
 }
@@ -2877,6 +2878,8 @@ _FINETUNE_PIVOT_RANGES_BY_TASK = {
     # there are no numerical hyperparameters to tune via pivot.
     "prompt":  {},
     "sft":     {"learning_rate": (1e-5, 5e-4), "iters": (50, 300)},
+    "cpt":     {"learning_rate": (1e-5, 5e-4), "iters": (50, 500)},
+    "rpt":     {"temp": (0.7, 1.2), "num_generations": (2, 8), "dynamic_sample_retries": (1, 4)},
     # embed/rerank/hstu: recipe-locked external trainers — no pivot levers.
     "embed":   {},
     "rerank":  {},
@@ -4116,6 +4119,7 @@ class CodeGenerator:
         warm_start_adapter: Optional[str] = None,
     ) -> dict:
         recipe_key = plan.get("recipe") or "cpt"
+        recipe_doc = _load_recipe_for_env(recipe_key, "")
         hp = _resolve_hyperparams(
             recipe_key, plan.get("hyperparameters", {}),
             warm_start_adapter=warm_start_adapter,
@@ -4125,13 +4129,40 @@ class CodeGenerator:
         resume_path = warm_start_adapter or hp.get("adapter") or ""
         if resume_path:
             no_adapter = "False"
-            adapter_kwarg = f'adapter="{resume_path}",'
+            extra_lines = [f'adapter="{resume_path}",']
         else:
             no_adapter = "True" if hp.get("no_adapter") else "False"
-            adapter_kwarg = ""
+            extra_lines = []
+        dataset_id = str(
+            plan.get("dataset_id")
+            or hp.get("dataset_id")
+            or recipe_doc.get("dataset_id")
+            or ""
+        ).strip()
+        dataset_rev = int(
+            plan.get("dataset_rev")
+            or hp.get("dataset_rev")
+            or recipe_doc.get("dataset_rev")
+            or 1
+        )
+        if dataset_id:
+            extra_lines.append(f'dataset_id="{dataset_id}",')
+            extra_lines.append(f"dataset_rev={dataset_rev},")
+        data_root = str(hp.get("data_root") or "").strip()
+        if data_root:
+            extra_lines.append(f'data_root="{data_root}",')
+        if hp.get("grad_checkpoint"):
+            extra_lines.append("grad_checkpoint=True,")
+        if hp.get("pack_sequences"):
+            extra_lines.append("pack_sequences=True,")
+        if hp.get("seed") is not None:
+            extra_lines.append(f"seed={int(hp['seed'])},")
+        adapter_kwarg = "\n    ".join(extra_lines)
+        raw_data = hp.get("data") or hp.get("dataset_path") or ""
+        dataset_path = raw_data if raw_data else ("" if dataset_id else "cpt_smoke.jsonl")
         return {
             "base_model": base_model,
-            "dataset_path": hp.get("data") or hp.get("dataset_path") or "cpt_smoke.jsonl",
+            "dataset_path": dataset_path,
             "finetune_dir": hp.get("finetune_dir", "/Users/kewang/finetune"),
             "python_bin": hp.get("python_bin", "/Users/kewang/finetune-env/bin/python"),
             "num_layers": hp.get("num_layers", 4),
@@ -4165,6 +4196,7 @@ class CodeGenerator:
         warm_start_adapter: Optional[str] = None,
     ) -> dict:
         recipe_key = plan.get("recipe") or "rpt"
+        recipe_doc = _load_recipe_for_env(recipe_key, "")
         hp = _resolve_hyperparams(
             recipe_key, plan.get("hyperparameters", {}),
             warm_start_adapter=warm_start_adapter,
@@ -4180,13 +4212,62 @@ class CodeGenerator:
         # RPT's CLI flag is --adapter (not SFT's --resume-adapter-file).
         if resume_path:
             no_adapter = "False"
-            adapter_kwarg = f'adapter="{resume_path}",'
+            extra_lines = [f'adapter="{resume_path}",']
         else:
             no_adapter = "True" if hp.get("no_adapter") else "False"
-            adapter_kwarg = ""
+            extra_lines = []
+        dataset_id = str(
+            plan.get("dataset_id")
+            or hp.get("dataset_id")
+            or recipe_doc.get("dataset_id")
+            or ""
+        ).strip()
+        dataset_rev = int(
+            plan.get("dataset_rev")
+            or hp.get("dataset_rev")
+            or recipe_doc.get("dataset_rev")
+            or 1
+        )
+        if dataset_id:
+            extra_lines.append(f'dataset_id="{dataset_id}",')
+            extra_lines.append(f"dataset_rev={dataset_rev},")
+        data_root = str(hp.get("data_root") or "").strip()
+        if data_root:
+            extra_lines.append(f'data_root="{data_root}",')
+        for int_key in (
+            "min_context_chars",
+            "continuation_chars",
+            "continuation_tokens",
+            "min_prefix_tokens",
+            "positions_per_doc",
+            "prefixes_per_step",
+            "dynamic_sample_retries",
+            "entropy_top_k",
+            "max_seq_length",
+            "seed",
+        ):
+            if hp.get(int_key) is not None:
+                extra_lines.append(f"{int_key}={int(hp[int_key])},")
+        for float_key in (
+            "clip_epsilon",
+            "clip_epsilon_low",
+            "clip_epsilon_high",
+            "max_grad_norm",
+            "entropy_threshold",
+            "entropy_top_fraction",
+        ):
+            if hp.get(float_key) is not None:
+                extra_lines.append(f"{float_key}={float(hp[float_key])},")
+        for str_key in ("proxy_model", "baseline_mode", "rollout_backend", "rollout_base_url", "rollout_model"):
+            val = str(hp.get(str_key) or "").strip()
+            if val:
+                extra_lines.append(f'{str_key}="{val}",')
+        adapter_kwarg = "\n    ".join(extra_lines)
+        raw_data = hp.get("data") or hp.get("dataset_path") or ""
+        dataset_path = raw_data if raw_data else ("" if dataset_id else "rpt_smoke.jsonl")
         return {
             "base_model": base_model,
-            "dataset_path": hp.get("data") or hp.get("dataset_path") or "rpt_smoke.jsonl",
+            "dataset_path": dataset_path,
             "finetune_dir": hp.get("finetune_dir", "/Users/kewang/finetune"),
             "python_bin": hp.get("python_bin", "/Users/kewang/finetune-env/bin/python"),
             "num_layers": hp.get("num_layers", 4),

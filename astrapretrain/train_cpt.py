@@ -2,31 +2,67 @@
 
 CPT is offline. Every token of a ``{"text"}`` row is a training target
 (``mask_prompt=False``). Chat prompt/completion SFT stays in AstraTune.
-The loop reuses AstraTune's dataset split and ``mlx_lm.lora``; LoRA shape
-matches the other PreTrain worker.
+Supports optional document chunking/packing (``--pack-sequences``) and selects
+the lowest held-out ``Val loss`` checkpoint for ``best/``.
 """
 from __future__ import annotations
 
 import argparse
+import io
 import json
 import os
+import re
 import shutil
+import sys
+from contextlib import redirect_stdout
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Sequence
 
 _PACKAGED_SMOKE = Path(__file__).resolve().parent / "data" / "cpt_smoke.jsonl"
+_VAL_LOSS_RE = re.compile(r"Iter\s+(\d+):\s+Val loss\s+([0-9]+(?:\.[0-9]+)?)")
 
 
-def resolve_corpus_path(path: str | None) -> Path:
+def resolve_corpus_path(
+    path: str | None,
+    *,
+    dataset_id: str | None = None,
+    dataset_rev: int = 1,
+    data_root: str | Path | None = None,
+) -> Path:
+    """Resolve a CPT corpus path strictly (no silent fallback on missing custom paths).
+
+    - ``astradata:<dataset_id>[@<rev>]`` resolves/materializes via AstraData.
+    - Explicit existing file paths are returned as-is.
+    - Empty ``path`` with ``dataset_id`` resolves/materializes via AstraData.
+    - Only empty ``path`` (with no ``dataset_id``) or the literal smoke token
+      ``cpt_smoke.jsonl`` resolves to the packaged smoke corpus.
+    - Any other missing path raises ``FileNotFoundError``.
+    """
+    from astrapretrain.train_rpt import _resolve_astradata_corpus
+
     raw = (path or "").strip()
+    if raw.startswith("astradata:"):
+        ref = raw[len("astradata:"):].strip()
+        return _resolve_astradata_corpus(ref, data_root=data_root)
     if raw:
         candidate = Path(raw).expanduser()
         if candidate.is_file():
             return candidate
+        if raw == _PACKAGED_SMOKE.name and _PACKAGED_SMOKE.is_file():
+            return _PACKAGED_SMOKE
+        raise FileNotFoundError(
+            f"CPT corpus not found: {raw} "
+            "(pass an existing JSONL path, --dataset-id cpt_wikitext, or omit --data for the smoke corpus)"
+        )
+    ds_id = (dataset_id or "").strip()
+    if ds_id:
+        return _resolve_astradata_corpus(
+            ds_id, dataset_rev=dataset_rev, data_root=data_root,
+        )
     if _PACKAGED_SMOKE.is_file():
         return _PACKAGED_SMOKE
-    raise FileNotFoundError(f"CPT corpus not found: {raw or _PACKAGED_SMOKE}")
+    raise FileNotFoundError(f"CPT corpus not found: {_PACKAGED_SMOKE}")
 
 
 def load_text_rows(path: str | Path) -> list[dict]:
@@ -44,6 +80,71 @@ def load_text_rows(path: str | Path) -> list[dict]:
     if not rows:
         raise SystemExit(f"CPT corpus {path} has no {{\"text\": ...}} rows")
     return rows
+
+
+def _chunk_long_text(text: str, max_chars: int, overlap_chars: int) -> list[str]:
+    """Split a long document into overlapping windows near word boundaries."""
+    if len(text) <= max_chars:
+        return [text]
+    overlap = max(0, min(int(overlap_chars), max_chars // 2))
+    chunks: list[str] = []
+    start = 0
+    n = len(text)
+    while start < n:
+        end = min(n, start + max_chars)
+        if end < n:
+            ws = text.rfind(" ", start + max_chars // 2, end)
+            if ws > start:
+                end = ws
+        piece = text[start:end].strip()
+        if piece:
+            chunks.append(piece)
+        if end >= n:
+            break
+        start = max(start + 1, end - overlap)
+    return chunks
+
+
+def pack_text_rows(
+    rows: Sequence[dict],
+    *,
+    max_chars: int = 3584,
+    overlap_chars: int = 128,
+    separator: str = "\n\n",
+) -> list[dict]:
+    """Chunk long documents and pack short documents up to ``max_chars``.
+
+    Avoids silent truncation past ``max_seq_length`` while keeping short rows
+    dense. Preserves at least 2 rows when input has >= 2 rows so train/val split
+    stays valid.
+    """
+    budget = max(64, int(max_chars))
+    pieces: list[str] = []
+    for row in rows:
+        text = (row.get("text") or "").strip()
+        if not text:
+            continue
+        pieces.extend(_chunk_long_text(text, budget, overlap_chars))
+
+    packed: list[dict] = []
+    buf: list[str] = []
+    buf_len = 0
+    sep_len = len(separator)
+    for piece in pieces:
+        add_len = len(piece) if not buf else sep_len + len(piece)
+        if buf and buf_len + add_len > budget:
+            packed.append({"text": separator.join(buf)})
+            buf = [piece]
+            buf_len = len(piece)
+        else:
+            buf.append(piece)
+            buf_len += add_len
+    if buf:
+        packed.append({"text": separator.join(buf)})
+
+    if len(packed) < 2 and len(rows) >= 2:
+        return [{"text": r["text"]} for r in rows]
+    return packed
 
 
 def build_cpt_lora_args(args: Any, data_dir: str, batch_size: int) -> argparse.Namespace:
@@ -85,13 +186,74 @@ def build_cpt_lora_args(args: Any, data_dir: str, batch_size: int) -> argparse.N
     )
 
 
-def _ensure_best(save_dir: str) -> str:
+class _TeeValLossWriter(io.TextIOBase):
+    """Forward stdout live while recording ``Iter N: Val loss X.XXX`` points."""
+
+    def __init__(self, target: Any):
+        self._target = target
+        self._buf = ""
+        self.val_losses: list[tuple[int, float]] = []
+
+    def write(self, s: str) -> int:
+        written = self._target.write(s)
+        self._buf += s
+        while "\n" in self._buf:
+            line, self._buf = self._buf.split("\n", 1)
+            self._scan(line)
+        return written
+
+    def flush(self) -> None:
+        if self._buf:
+            self._scan(self._buf)
+            self._buf = ""
+        self._target.flush()
+
+    def _scan(self, line: str) -> None:
+        for m in _VAL_LOSS_RE.finditer(line):
+            self.val_losses.append((int(m.group(1)), float(m.group(2))))
+
+
+def select_best_checkpoint(
+    save_dir: str,
+    val_losses: Sequence[tuple[int, float]] = (),
+) -> tuple[str, int | None, float | None]:
+    """Copy the lowest-``Val loss`` saved adapter into ``save_dir/best/``.
+
+    Matches numbered ``{iter:07d}_adapters.safetensors`` snapshots produced by
+    ``mlx_lm.lora``; falls back to final ``adapters.safetensors`` when no
+    numbered snapshot matches the best eval step.
+    """
     best_dir = os.path.join(save_dir, "best")
     os.makedirs(best_dir, exist_ok=True)
-    for fname in ("adapters.safetensors", "adapter_config.json"):
-        src = os.path.join(save_dir, fname)
-        if os.path.exists(src):
-            shutil.copy2(src, os.path.join(best_dir, fname))
+
+    best_iter: int | None = None
+    best_loss: float | None = None
+    best_weights: str | None = None
+
+    if val_losses:
+        ranked = sorted(val_losses, key=lambda pair: (pair[1], pair[0]))
+        best_iter, best_loss = ranked[0]
+        for step_num, loss_val in ranked:
+            cand = os.path.join(save_dir, f"{int(step_num):07d}_adapters.safetensors")
+            if os.path.exists(cand):
+                best_iter, best_loss = step_num, loss_val
+                best_weights = cand
+                break
+
+    final_weights = os.path.join(save_dir, "adapters.safetensors")
+    weights_src = best_weights or (final_weights if os.path.exists(final_weights) else None)
+    if weights_src:
+        shutil.copy2(weights_src, os.path.join(best_dir, "adapters.safetensors"))
+
+    cfg_src = os.path.join(save_dir, "adapter_config.json")
+    if os.path.exists(cfg_src):
+        shutil.copy2(cfg_src, os.path.join(best_dir, "adapter_config.json"))
+
+    return best_dir, best_iter, best_loss
+
+
+def _ensure_best(save_dir: str, val_losses: Sequence[tuple[int, float]] = ()) -> str:
+    best_dir, _, _ = select_best_checkpoint(save_dir, val_losses)
     return best_dir
 
 
@@ -100,8 +262,25 @@ def run_cpt_train(args: Any) -> None:
     from astratune.train_sft import prepare_dataset_dir
 
     os.makedirs(args.save_dir, exist_ok=True)
-    corpus = resolve_corpus_path(getattr(args, "data", None) or getattr(args, "dataset_path", None))
+    corpus = resolve_corpus_path(
+        getattr(args, "data", None) or getattr(args, "dataset_path", None),
+        dataset_id=getattr(args, "dataset_id", None),
+        dataset_rev=int(getattr(args, "dataset_rev", 1) or 1),
+        data_root=getattr(args, "data_root", None),
+    )
     rows = load_text_rows(corpus)
+    if bool(getattr(args, "pack_sequences", False)):
+        max_seq = int(getattr(args, "max_seq_length", 1024))
+        cpt_ratio = float(getattr(args, "pack_chars_per_token", 3.5))
+        overlap = int(getattr(args, "pack_overlap_chars", 128))
+        orig_n = len(rows)
+        rows = pack_text_rows(
+            rows,
+            max_chars=max(64, int(max_seq * cpt_ratio)),
+            overlap_chars=overlap,
+        )
+        print(f"CPT sequence packing: {orig_n} docs -> {len(rows)} packed rows", flush=True)
+
     staged = os.path.join(args.save_dir, "_corpus.jsonl")
     with open(staged, "w", encoding="utf-8") as fh:
         for row in rows:
@@ -129,13 +308,20 @@ def run_cpt_train(args: Any) -> None:
 
     import mlx_lm.lora as mlx_lora
 
-    mlx_lora.run(lora_args)
-    best_dir = _ensure_best(args.save_dir)
+    tee = _TeeValLossWriter(sys.stdout)
+    with redirect_stdout(tee):
+        mlx_lora.run(lora_args)
+    tee.flush()
+
+    best_dir, best_iter, best_loss = select_best_checkpoint(args.save_dir, tee.val_losses)
     meta = {
-        "iteration": int(args.iters),
+        "iteration": int(best_iter if best_iter is not None else args.iters),
+        "total_iters": int(args.iters),
+        "best_val_loss": best_loss,
         "base_model": args.model,
         "task": "cpt",
         "mask_prompt": False,
+        "pack_sequences": bool(getattr(args, "pack_sequences", False)),
         "saved_at": datetime.now(timezone.utc).isoformat(),
     }
     meta_path = os.path.join(args.save_dir, "checkpoint_metadata.json")

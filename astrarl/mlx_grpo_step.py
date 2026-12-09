@@ -36,11 +36,16 @@ def collect_group(
     reward_ema: float,
     ema_alpha: float = 0.1,
     dynamic_sample_retries: int = 0,
+    baseline_mode: str = "ema",
 ) -> tuple[GroupRollout, float]:
     """Generate K completions, score via plugin, apply DAPO-lite dynamic sampling.
 
     Returns ``(group, updated_reward_ema)``. When ``group.skipped`` is True the
     caller should not run a policy update (flat rewards after retries).
+
+    ``baseline_mode`` controls advantage centering: ``"ema"`` (default, preserves
+    negative signal on all-fail batches when dynamic sampling is off) or
+    ``"group_mean"`` (standard GRPO / RPT within-group normalization).
     """
     prompt = plugin.build_prompt(case)
     dynamic_resamples = 0
@@ -76,7 +81,8 @@ def collect_group(
 
     batch_mean = sum(rewards) / max(len(rewards), 1)
     new_ema = (1.0 - ema_alpha) * reward_ema + ema_alpha * batch_mean
-    advantages = compute_advantages(rewards, baseline=new_ema)
+    baseline = batch_mean if baseline_mode == "group_mean" else new_ema
+    advantages = compute_advantages(rewards, baseline=baseline)
     return (
         GroupRollout(
             completions=completions,

@@ -81,3 +81,64 @@ def test_splits_disjoint():
     split = leave_one_out_user_split({1: [1, 2, 3], 2: [4]})
     assert 1 in split["train"]
     assert 2 not in split["train"]  # too short
+
+
+def test_pretrain_corpus_local_dir_and_jsonl(tmp_path: Path):
+    src = tmp_path / "raw_docs"
+    src.mkdir()
+    (src / "a.md").write_text("Astra pretraining corpus document number one with enough characters to keep.\n")
+    (src / "b.jsonl").write_text(
+        json.dumps({"text": "Duplicate doc content that exceeds thirty-two characters easily."}) + "\n"
+        + json.dumps({"text": "Duplicate doc content that exceeds thirty-two characters easily."}) + "\n"
+        + json.dumps({"question": "What is 6 * 7?", "answer": "6 * 7 = 42. #### 42"}) + "\n",
+        encoding="utf-8",
+    )
+
+    data_root = tmp_path / "astradata"
+    handle = ensure_dataset(
+        "pretrain_local", 1, data_root=data_root, source_path=src, min_chars=20,
+    )
+    assert handle.ref == "pretrain_local@1"
+    assert handle.meta["kind"] == "pretrain_corpus"
+    assert handle.meta["n_docs"] == 3  # deduped
+    corpus = handle.path("corpus.jsonl")
+    rows = [json.loads(ln) for ln in corpus.read_text().splitlines() if ln.strip()]
+    assert len(rows) == 3
+    assert any("Problem: What is 6 * 7?" in r["text"] for r in rows)
+
+    # Re-calling reuses frozen hash without re-reading deleted source.
+    again = ensure_dataset("pretrain_local", 1, data_root=data_root)
+    assert again.content_hash == handle.content_hash
+
+
+def test_pretrain_corpus_hf_gsm8k_and_wikitext_with_stub_fetcher(tmp_path: Path):
+    def fake_gsm8k(url: str) -> dict:
+        assert "openai%2Fgsm8k" in url or "openai/gsm8k" in url
+        return {
+            "rows": [
+                {"row": {"question": "If x + 3 = 10, find x.", "answer": "Subtract 3 from both sides: x = 7. #### 7"}},
+                {"row": {"question": "Compute 12 + 15.", "answer": "12 + 15 = 27. #### 27"}},
+            ]
+        }
+
+    h1 = ensure_dataset("rpt_gsm8k", 1, data_root=tmp_path, max_docs=2, fetcher=fake_gsm8k)
+    assert h1.meta["n_docs"] == 2
+    lines = [json.loads(ln) for ln in h1.path("corpus.jsonl").read_text().splitlines()]
+    assert lines[0]["text"].startswith("Problem: If x + 3 = 10")
+
+    def fake_wiki(url: str) -> dict:
+        assert "wikitext" in url
+        return {
+            "rows": [
+                {"row": {"text": "= Alpha Article ="}},
+                {"row": {"text": "This is the first encyclopedia paragraph with plenty of words to exceed eighty characters easily."}},
+                {"row": {"text": "= Beta Article ="}},
+                {"row": {"text": "This is the second encyclopedia paragraph also exceeding eighty characters for CPT training."}},
+            ]
+        }
+
+    h2 = ensure_dataset("cpt_wikitext", 1, data_root=tmp_path, max_docs=2, fetcher=fake_wiki)
+    assert h2.meta["n_docs"] == 2
+    wiki_lines = [json.loads(ln) for ln in h2.path("corpus.jsonl").read_text().splitlines()]
+    assert wiki_lines[0]["text"].startswith("= Alpha Article =")
+    assert wiki_lines[1]["text"].startswith("= Beta Article =")

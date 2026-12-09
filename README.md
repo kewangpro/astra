@@ -9,12 +9,12 @@ ASTRA is an AI agent system that orchestrates end-to-end ML/RL training autonomo
 - **End-to-End Autonomous Loop** — Plan → Critique → Implement → Sandbox → Train → Evaluate → Refine. Integrates GAN-style plan critique, automatic error recovery, and convergence guards that prevent runaway compute.
 - **Complete flywheel** — **Gym-coupled** RL is **AstraGym** × **AstraRL** (SB3 + MLX GRPO/OPD). **Offline LM** post-training is **AstraTune**. **Continued pre-training** is **AstraPreTrain** (CPT / `mlx_cpt`, RPT / `mlx_rpt`). **AstraData** (`dataset_id@rev`) and **AstraEval** (`suite_id@rev` + FailSlice) close fuel → train → truth → fuel. Products plug in via [`astra_plugin`](astra_plugin/). Packages: [`astragym/`](astragym/), [`astrarl/`](astrarl/), [`astratune/`](astratune/), [`astrapretrain/`](astrapretrain/), [`astradata/`](astradata/), [`astraeval/`](astraeval/). See [DESIGN.md § 2.4](docs/DESIGN.md).
 - **Adaptive Escalating Pivots** — Stalled missions systematically escalate across hyperparameter tuning, network architecture mutations, algorithm switches, and environment reward shaping, with progress persisted across restarts. Goals that name a trainer stay on it; unnamed "RL agent" goals seed the env recipe algorithm and, once plateaued, switch to a *different* trainer (`SB3 PPO` → `PPO` is not a switch).
-- **Model Registry & Tournament Arena** — Gym policies: head-to-head on identical deterministic seeds (`2000 + ep`), each in its own `train_config` env (same table as `/models/{id}` play), with score distributions and tie-split win rates. Rubik's Cube is the exception: every model (DQN, PPO, value net) plays the same 10-move scrambles and scores solved or not, because shaped reward and per-model scramble depth made the ranking unfair. Search-based checkpoints (Rubik's value net) play by beam search. LoRA / routing / NLP: rank by registered suite metrics (`pass_rate` / `eval_loss`) with Mini `adapters/` paths as first-class candidates (one suite score per adapter). Crowning a champion is exclusive per domain.
+- **Model Registry & Tournament Arena** — Gym policies: head-to-head on identical deterministic seeds (`2000 + ep`), each in its own `train_config` env (same table as `/models/{id}` play), with score distributions and tie-split win rates. Rubik's Cube is the exception: every model (DQN, PPO, value net) plays the same 10-move scrambles and scores solved or not, because shaped reward and per-model scramble depth made the ranking unfair. Search-based checkpoints (Rubik's value net) play by beam search. LoRA / routing / NLP: rank by registered suite metrics (`pass_rate` / `eval_loss` / `reward_rate` → `routing_bare` / `nlp_loss` / `rpt_prefix`) with Mini `adapters/` paths as first-class candidates (one suite score per adapter). Crowning a champion is exclusive per domain.
 - **Recipe Library & Lineage Evolution** — Reusable YAML training blueprints with genetic mutation tracking (Lineage DAG), "Golden" recipe distillation from successful runs, and unified mission creation & dispatch with automatic canonical goal formatting (`Train a <env_id> <algo> agent to achieve <target_value> <metric_name>`).
 - **Dedicated Completed Missions Archive & Proof Verification** — Dedicated historical repository (`/completed`) with multi-domain category tabs, instant search, sortable metrics, and verifiable requirement manifests (`score >= target: PASSED`, `clean sandbox exit: PASSED`).
 - **Live Mission HUD & Model Play** — Missions stay on training (telemetry, memory gauges, pivots). Play / inference is `/models/{id}`: Gym canvas players stream Q-values / action probs / entropy; routing and other LoRA cards open a Mini-backed prompt playground instead of an empty canvas.
 - **High-Throughput Custom Envs** — Pure Python/NumPy environments (>50k steps/sec) for Snake, Tetris, 2048 (with 1-step lookahead evaluation), Rubik's Cube (`RubiksCube-v0`, Discrete(12) face turns; trained by curriculum PPO / DQN, or by a learned value net with beam search, which is the only approach that solved reliably in our runs), the MinAtar arcade suite (Breakout, Space Invaders, Asteroids, Asterix, Freeway, Seaquest), Grid Pac-Man, and MultiTurnAgentGym.
-- **Multi-Paradigm Post-Training & Hybrid Compute** — Environment RL (PPO, DQN, A2C, SAC, TD3), reinforcement fine-tuning (GRPO, DPO), Agentic RL (Agent GRPO / multi-turn tool trajectories), supervised fine-tuning (SFT, distillation, rejection sampling, STaR), continued pre-training (RPT), on-policy distillation (OPD), calibrated decisions (RLCD), prompt edits, classical ML, retrieval, and generative recommendation (HSTU), across local Apple Silicon (Metal/MLX), local CUDA, and remote SSH compute nodes with real-time cluster memory visibility.
+- **Multi-Paradigm Post-Training & Hybrid Compute** — Environment RL (PPO, DQN, A2C, SAC, TD3), reinforcement fine-tuning (GRPO, DPO), Agentic RL (Agent GRPO / multi-turn tool trajectories), supervised fine-tuning (SFT, distillation, rejection sampling, STaR), continued pre-training (CPT, entropy-filtered RPT), on-policy distillation (OPD), calibrated decisions (RLCD), prompt edits, classical ML, retrieval, and generative recommendation (HSTU), across local Apple Silicon (Metal/MLX), local CUDA, and remote SSH compute nodes with real-time cluster memory visibility.
 
 
 ### Screenshots
@@ -63,8 +63,8 @@ A task is the objective. An algorithm is the update rule. `task_type` is the san
 | **AstraGym** | [`astragym/`](astragym/) | `gym_id` | Worlds: `reset` / `step`, rewards, eval |
 | **AstraRL** | [`astrarl/`](astrarl/) | `learner_id` | Gym-coupled learners + platform GRPO runtime (rollout / DAPO / loss) |
 | **AstraTune** | [`astratune/`](astratune/) | `learner_id` | Offline LM (SFT/DPO/…); shared `lora_io` (+ AstraRL MLX and AstraPreTrain); preference/decision math |
-| **AstraPreTrain** | [`astrapretrain/`](astrapretrain/) | `learner_id` | Continued pre-training. `mlx_cpt` (full-sequence CE, goal `eval_loss`) and `mlx_rpt` (prefix GRPO, goal `reward_rate`). |
-| **AstraData** | [`astradata/`](astradata/) | `dataset_id@rev` | Versioned fuel, FailSlice bank, HSTU builders |
+| **AstraPreTrain** | [`astrapretrain/`](astrapretrain/) | `learner_id` | Continued pre-training. `mlx_cpt` (full-sequence CE + optional packing + best val-loss, goal `eval_loss`) and `mlx_rpt` (entropy-filtered prefix GRPO, goal `reward_rate`). |
+| **AstraData** | [`astradata/`](astradata/) | `dataset_id@rev` | Versioned fuel, FailSlice bank, HSTU & pretrain corpus builders (`rpt_gsm8k`, `cpt_wikitext`, local) |
 | **AstraEval** | [`astraeval/`](astraeval/) | `suite_id@rev` | Authoritative suites, ceilings, FailSlice emit, tournament seeds |
 | **astra_plugin** | [`astra_plugin/`](astra_plugin/) | `--use-case` | Product `UseCasePlugin` contract + loader |
 | **Orchestrator** | Astra loop | `task_type` | Missions, pivots, recipes, sandbox, HUD; stamps Data/Eval axes |
@@ -125,7 +125,7 @@ astra/
 ├── astrarl/             # AstraRL — gym-coupled learners + GRPO runtime
 ├── astratune/           # AstraTune — offline LM + shared LoRA I/O
 ├── astrapretrain/       # AstraPreTrain — CPT (mlx_cpt) and RPT (mlx_rpt)
-├── astradata/           # AstraData — dataset_id@rev registry + FailSlice bank
+├── astradata/           # AstraData — dataset_id@rev registry, FailSlice bank, HSTU & pretrain corpus builders
 ├── astraeval/           # AstraEval — suite_id@rev suites, ceilings, tournament seeds
 ├── astra_plugin/        # UseCasePlugin contract + loader
 ├── pyproject.toml       # installable platform pkgs (pip install -e .)
@@ -183,7 +183,7 @@ ASTRA's architecture and capabilities are structured into thirteen thematic epoc
 
 Optimized for **Apple Silicon M4, 24 GB unified memory**.
 
-Training sandboxes run locally by default (subprocess using the project `.venv`). To offload fine-tune / MLX missions to the Mini over SSH (`sft`, `dpo`, `grpo`, `agrpo`, `distill`, `opd`, `rft`, `rlcd`, `star`), set in `.env`:
+Training sandboxes run locally by default (subprocess using the project `.venv`). To offload fine-tune / MLX missions to the Mini over SSH (`sft`, `dpo`, `grpo`, `agrpo`, `distill`, `opd`, `rft`, `rlcd`, `star`, `cpt`, `rpt`), set in `.env`:
 
 - `ASTRA_SANDBOX_HOST=mac-mini.local`
 - `ASTRA_SANDBOX_PYTHON=/Users/kewang/finetune-env/bin/python` (required so facades can `import astrarl` / `astratune`)

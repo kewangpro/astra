@@ -590,6 +590,7 @@ _PASS_RATE_METRICS = frozenset({
     "pass_rate_static",
     "pass_rate_blended",
 })
+_RPT_REWARD_METRICS = frozenset({"reward_rate", "rpt_reward_rate"})
 _LOSS_METRICS = frozenset({"eval_loss", "loss", "dpo_loss", "train_loss"})
 
 
@@ -619,6 +620,8 @@ def lm_metric_to_score(
     ``100/(1+loss)``. Falls back to on-disk ``_nlp_loss_eval`` when needed.
     """
     name = (metric_name or "").strip().lower()
+    if metric_value is not None and name in _RPT_REWARD_METRICS:
+        return round(float(metric_value) * 100.0, 2), "rpt_prefix"
     if metric_value is not None and name in _PASS_RATE_METRICS:
         return round(float(metric_value) * 100.0, 2), "routing_bare"
     if metric_value is not None and name in _LOSS_METRICS:

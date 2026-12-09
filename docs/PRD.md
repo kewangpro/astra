@@ -151,10 +151,10 @@ Manual ML training is repetitive and error-prone. Engineers often spend hours:
 
 ### 4.23. Continued pre-training (CPT and RPT)
 - Task **Continued pre-training**, package **AstraPreTrain**. Workers: `cpt` / `mlx_cpt` and `rpt` / `mlx_rpt`.
-- Fuel is raw `{"text"}` JSONL. For a prefix, the trainer samples a group of think-then-predict traces. Reward is 1 only when the predicted continuation is an exact token-boundary prefix of the ground-truth text; otherwise 0. The update is GRPO (`collect_group` + `grpo_loss_single`). Flat groups are skipped.
-- Goal metric is held-out **reward rate**, read from `Reward rate: p% (n/total)`. Routing `bare_eval` and SFT `eval_loss` are not this worker's gate.
-- Platform smoke: `recipes/rpt_smoke_v1.yaml` (two generations, 32-token completions, trivial `reward_rate` target) plus packaged `astrapretrain/data/rpt_smoke.jsonl`.
-- CPT (`cpt` / `mlx_cpt`) is the offline sibling: full-sequence cross-entropy on the same `{"text"}` corpus shape. The goal metric is held-out `eval_loss`. Platform smoke: `recipes/cpt_smoke_v1.yaml`. Chat prompt/completion fitting stays on SFT.
+- Fuel is raw `{"text"}` JSONL. Documents are tokenized with `add_special_tokens=False` and sliced strictly at token boundaries, with optional proxy top-$K$ Shannon entropy filtering (`entropy_filter.py`) to focus rollouts on high-uncertainty tokens. For each prefix, the trainer samples a group of `<think>...</think>` + `<prediction>...</prediction>` traces (preserving BPE leading spaces). Reward is 1 only when the predicted continuation is an exact byte-level token-boundary prefix of the ground-truth text; otherwise 0. Updates use within-group GRPO (`collect_group` with `baseline_mode="group_mean"` + `grpo_loss_single` + DAPO clip-higher), per-completion `nn.value_and_grad` accumulation, gradient clipping, and regression-safe `best/` checkpointing seeded from step-0 baseline eval. Flat groups are skipped.
+- Goal metric is held-out **reward rate**, read from `Reward rate: p% (n/total)`, and scored in LM tournaments under `suite_id="rpt_prefix"`. Routing `bare_eval` and SFT `eval_loss` are not this worker's gate.
+- Platform recipes: `recipes/rpt_smoke_v1.yaml` (two generations, 32-token completions, trivial `reward_rate` target, packaged `astrapretrain/data/rpt_smoke.jsonl`) and `recipes/rpt_reasoning_v1.yaml` (entropy-filtered continued RPT on `DeepSeek-R1-Distill-Qwen-1.5B-4bit`, fueled by AstraData `rpt_gsm8k@1`, $G=4$, `max_tokens=256`, DAPO clip-higher `[0.2, 0.28]`). Corpus path resolution is strict (missing custom paths raise `FileNotFoundError` instead of silently falling back to smoke fixtures).
+- CPT (`cpt` / `mlx_cpt`) is the offline sibling: full-sequence cross-entropy on the same `{"text"}` corpus shape with optional sequence chunking/packing (`--pack-sequences`) and lowest-`Val loss` checkpoint selection for `best/`. The goal metric is held-out `eval_loss`. Platform smoke: `recipes/cpt_smoke_v1.yaml`. Chat prompt/completion fitting stays on SFT.
 
 ## 5. User Experience & Autonomy Model
 
@@ -188,10 +188,10 @@ Shipped. Fuel → train → truth → FailSlice → fuel is closed in-platform; 
 
 | Package | Contract | First vertical |
 |---|---|---|
-| `astradata/` | `dataset_id@rev` registry, hash freeze, FailSlice bank | `hstu_ml1m@1` |
+| `astradata/` | `dataset_id@rev` registry, hash freeze, FailSlice bank, pretrain corpus materializer | `hstu_ml1m@1`, `rpt_gsm8k@1`, `cpt_wikitext@1`, `pretrain_local` |
 | `astraeval/` | `suite.run(ckpt) → primary + case_ids`, ceilings, tournament seeds | `hstu_hr10@1`, `routing_bare@1` |
 
-**Orchestrator wiring.** Missions stamp `dataset_*` / `suite_*` from recipes. Create rejects over-suite-ceiling targets. Post-train: HSTU (+ suite-gated workers) use authoritative suites; FailSlice lands in AstraData; Ensemble follow-ons inject `focus_cases` from the latest slice (same `suite_id@rev`). **Gym** tournament seeds = `astraeval.tournament_seed` (`2000 + ep`); champions record `suite_rev`. **LoRA** arenas stamp `suite_id` `routing_bare` / `nlp_loss` from registry-metric ranking (not live suite re-runs).
+**Orchestrator wiring.** Missions stamp `dataset_*` / `suite_*` from recipes. Create rejects over-suite-ceiling targets. Post-train: HSTU (+ suite-gated workers) use authoritative suites; FailSlice lands in AstraData; Ensemble follow-ons inject `focus_cases` from the latest slice (same `suite_id@rev`). **Gym** tournament seeds = `astraeval.tournament_seed` (`2000 + ep`); champions record `suite_rev`. **LoRA** arenas stamp `suite_id` `routing_bare` / `nlp_loss` / `rpt_prefix` from registry-metric ranking (not live suite re-runs).
 
 **Out of scope (kept).** Datasets as YAML blobs; Eval that trains; product `*_train.py` as platform entrypoint; relocating distill/rft/star CE ownership.
 
@@ -204,9 +204,9 @@ Shipped workers: **CPT** (`task_type: cpt`, `learner_id: mlx_cpt`) and **RPT** (
 | Piece | Contract |
 |---|---|
 | `astrapretrain/` | `python -m astrapretrain.cli` with command `cpt` or `rpt`; `make("mlx_cpt")` or `make("mlx_rpt")` with `use_execv=True` |
-| CPT update | `mlx_lm.lora` on `{"text"}` with `mask_prompt` false |
+| CPT update | `mlx_lm.lora` on `{"text"}` with `mask_prompt` false, optional `--pack-sequences`, and lowest-`Val loss` `best/` selection |
 | CPT goal | Held-out `eval_loss` from `Iter N: Val loss`. Smoke: `recipes/cpt_smoke_v1.yaml` |
-| RPT update | AstraRL `collect_group` + `grpo_loss_single`; reward 1 only for an exact token-boundary prefix; flat groups skipped |
-| RPT goal | Held-out `reward_rate` from `Reward rate: p% (n/total)`. Smoke: `recipes/rpt_smoke_v1.yaml` |
+| RPT update | Token-boundary prefix slicing + optional top-$K$ entropy filtering (`entropy_filter.py`); `collect_group` (`baseline_mode="group_mean"`) + per-completion `nn.value_and_grad(model, grpo_loss_single)` + DAPO clip-higher + grad clipping; exact byte token-boundary reward; flat groups skipped; regression-safe `best/` |
+| RPT goal | Held-out `reward_rate` from `Reward rate: p% (n/total)` (`suite_id="rpt_prefix"`). Recipes: `recipes/rpt_smoke_v1.yaml`, `recipes/rpt_reasoning_v1.yaml` |
 
 Chat prompt/completion fitting stays on SFT. Routing GRPO stays `mlx_grpo_routing`.

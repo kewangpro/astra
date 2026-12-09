@@ -118,6 +118,12 @@ def ensure_dataset(
             "kind": "fail_slice_bank",
         }
         _write_meta(rev_root, meta)
+    elif dataset_id in ("rpt_gsm8k", "cpt_wikitext", "pretrain_local") or kwargs.get("source_path"):
+        from astradata.pretrain_corpus import materialize_pretrain_corpus
+
+        meta = materialize_pretrain_corpus(
+            rev_root, dataset_id=dataset_id, rev=rev, **kwargs,
+        )
     else:
         raise KeyError(f"unknown dataset_id: {dataset_id!r}")
 

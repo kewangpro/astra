@@ -65,3 +65,83 @@ def test_goal_inference_keeps_cpt_apart_from_sft_and_rpt():
     assert _infer_task_type_from_goal("run cpt on raw text") == "cpt"
     assert _infer_task_type_from_goal("reinforcement pre-training on prefixes") == "rpt"
     assert _infer_task_type_from_goal("supervised fine-tuning on chat traces") == "sft"
+
+
+def test_cpt_pack_text_rows_chunks_long_and_packs_short():
+    from astrapretrain.train_cpt import pack_text_rows
+
+    long_doc = " ".join(f"word{i}" for i in range(200))
+    rows = [{"text": long_doc}, {"text": "short one."}, {"text": "short two."}]
+    packed = pack_text_rows(rows, max_chars=256, overlap_chars=32)
+    assert len(packed) >= 3
+    assert all(len(r["text"]) <= 280 for r in packed)
+    assert "word0" in packed[0]["text"]
+    assert "word199" in "".join(r["text"] for r in packed)
+    assert any("short one." in r["text"] and "short two." in r["text"] for r in packed)
+
+
+def test_cpt_select_best_checkpoint_picks_lowest_val_loss(tmp_path: Path):
+    from astrapretrain.train_cpt import _TeeValLossWriter, select_best_checkpoint
+    import io
+
+    sink = io.StringIO()
+    tee = _TeeValLossWriter(sink)
+    tee.write("Iter 10: Val loss 2.400, Val took 1.0s\n")
+    tee.write("Iter 20: Val loss 1.850, Val took 1.0s\n")
+    tee.write("Iter 30: Val loss 2.100, Val took 1.0s\n")
+    tee.flush()
+    assert tee.val_losses == [(10, 2.4), (20, 1.85), (30, 2.1)]
+
+    (tmp_path / "0000010_adapters.safetensors").write_text("iter10")
+    (tmp_path / "0000020_adapters.safetensors").write_text("iter20")
+    (tmp_path / "0000030_adapters.safetensors").write_text("iter30")
+    (tmp_path / "adapters.safetensors").write_text("final30")
+    (tmp_path / "adapter_config.json").write_text("{}")
+
+    best_dir, best_iter, best_loss = select_best_checkpoint(str(tmp_path), tee.val_losses)
+    assert best_iter == 20
+    assert best_loss == 1.85
+    assert (Path(best_dir) / "adapters.safetensors").read_text() == "iter20"
+
+
+def test_cpt_wrapper_forwards_packing_and_pivot_safelist():
+    from backend.agent.code_generator import CodeGenerator, _CPT_REMOTE_WRAPPER, _clamp_finetune_pivot_hp
+    from backend.agent.code_safety_classifier import CodeSafetyClassifier
+
+    ctx = CodeGenerator._build_cpt_context(
+        None,
+        "missioncpt2",
+        {
+            "task_type": "cpt",
+            "recipe": "cpt_smoke_v1",
+            "hyperparameters": {"grad_checkpoint": True, "pack_sequences": True, "seed": 7},
+        },
+        "/Users/kewang/finetune/adapters/astra_cpt_iter0",
+    )
+    # _resolve_hyperparams keeps recipe-locked keys unless allowed; pass explicit hp to verify wrapper rendering.
+    assert CodeSafetyClassifier._static_check(_CPT_REMOTE_WRAPPER.format(**ctx)).safe
+
+    clamped = _clamp_finetune_pivot_hp("cpt", {"learning_rate": 1e-2, "iters": 999, "lora_rank": 32})
+    assert clamped == {"learning_rate": 5e-4, "iters": 500}
+
+
+def test_resolve_corpus_path_strict_and_astradata(tmp_path: Path):
+    import pytest
+    from astradata.registry import ensure_dataset
+    from astrapretrain.train_cpt import resolve_corpus_path
+
+    assert resolve_corpus_path("").name == "cpt_smoke.jsonl"
+    assert resolve_corpus_path("cpt_smoke.jsonl").name == "cpt_smoke.jsonl"
+
+    with pytest.raises(FileNotFoundError, match="missing_cpt.jsonl"):
+        resolve_corpus_path("missing_cpt.jsonl")
+
+    src = tmp_path / "raw.txt"
+    src.write_text("A frozen AstraData CPT corpus document with sufficient length to keep.\n")
+    ensure_dataset("my_cpt_ds", 1, data_root=tmp_path, source_path=src)
+
+    p1 = resolve_corpus_path("astradata:my_cpt_ds@1", data_root=tmp_path)
+    p2 = resolve_corpus_path("", dataset_id="my_cpt_ds", dataset_rev=1, data_root=tmp_path)
+    assert p1 == p2
+    assert p1.is_file()
+    assert p1.name == "corpus.jsonl"

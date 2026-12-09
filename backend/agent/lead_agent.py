@@ -115,14 +115,15 @@ You are ASTRA's Lead Agent analyzing a training run that has stalled or plateaue
 Given the current metrics, training history, and escalation level, propose a strategic pivot.
 Respond with valid JSON.
 
-For sft/dpo/grpo/agrpo/distill/rft/opd/rlcd/prompt tasks (product routing / agentic RL fine-tuning or prompt optimization): almost every hyperparameter is
+For sft/cpt/rpt/dpo/grpo/agrpo/distill/rft/opd/rlcd/prompt tasks (continued pre-training, product routing / agentic RL fine-tuning, or prompt optimization): almost every hyperparameter is
 recipe-locked and CANNOT be changed by a pivot — the warm-start adapter path, LoRA config,
 learning_rate, beta, epochs, and everything else are known-good values from the recipe YAML; any other
 value you propose for them is silently ignored, and so is any algorithm switch (task type is
 locked). The PPO/DQN ranges and escalation-level guidance below do NOT apply to these. The ONLY
 hyperparameters one of these pivots can actually affect, within these bounds:
-  - "learning_rate": 1e-5 – 5e-4       (sft only)
-  - "iters": 50 – 300                 (sft only)
+  - "learning_rate": 1e-5 – 5e-4       (sft / cpt)
+  - "iters": 50 – 300 (sft) / 50 – 500 (cpt)
+  - "temp" (RPT): 0.7 – 1.2 | "num_generations" (RPT): 2 – 8 | "dynamic_sample_retries" (RPT): 1 – 4
   - "temp" (sampling temperature): 0.7 – 1.5           (dpo/grpo)
   - "temp" (RFT/OPD/RLCD): 0.7 – 1.0   (pivots above 1.0 collapsed 7b6c78a6 and 6f4204c7)
   - "k_collect" (DPO only — candidates sampled per case): 4 – 16

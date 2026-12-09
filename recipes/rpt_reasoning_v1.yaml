@@ -1,0 +1,56 @@
+name: rpt_reasoning_v1
+version: "1.0.0"
+created_at: "2026-12-08"
+task_type: rpt
+learner_id: mlx_rpt
+domain: nlp
+description: >
+  Reinforcement Pre-Training (arXiv:2506.08007) on a reasoning-capable MLX base.
+  Fuel via AstraData dataset_id@rev (rpt_gsm8k@1, frozen GSM8K math traces).
+  Uses top-16 Shannon entropy token filtering, within-group GRPO advantages,
+  DAPO clip-higher ([0.2, 0.28]), dynamic sampling retries, and multi-prefix
+  gradient accumulation.
+
+dataset_id: rpt_gsm8k
+dataset_rev: 1
+
+target_metric:
+  reward_rate: 0.35
+
+metric_ceiling:
+  reward_rate: 1.0
+
+hyperparameters:
+  base_model: mlx-community/DeepSeek-R1-Distill-Qwen-1.5B-4bit
+  finetune_dir: /Users/kewang/finetune
+  python_bin: /Users/kewang/finetune-env/bin/python
+  astra_pkg_root: /Users/kewang/astra-pkg
+  no_adapter: true
+  num_generations: 4
+  temp: 0.8
+  max_tokens: 256
+  eval_max_tokens: 256
+  num_layers: 8
+  lora_rank: 16
+  lora_scale: 20.0
+  lora_dropout: 0.0
+  iters: 100
+  learning_rate: 0.00001
+  steps_per_eval: 10
+  val_split: 0.15
+  min_context_chars: 32
+  min_prefix_tokens: 8
+  continuation_tokens: 8
+  positions_per_doc: 4
+  prefixes_per_step: 4
+  dynamic_sample_retries: 2
+  clip_epsilon: 0.2
+  clip_epsilon_low: 0.2
+  clip_epsilon_high: 0.28
+  max_grad_norm: 1.0
+  baseline_mode: group_mean
+  proxy_model: self
+  entropy_threshold: 0.5
+  entropy_top_k: 16
+  max_seq_length: 1024
+  seed: 42
