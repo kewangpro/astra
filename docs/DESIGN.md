@@ -44,6 +44,7 @@ flowchart LR
   RL -.->|"lora_io"| Tune
   Pre -.->|"collect_group_grpo_math"| RL
   Pre -.->|"lora_io"| Tune
+  Data -->|"pretrain_corpus"| Pre
   Loop -->|"suite.run"| Eval
   Eval -->|"FailSlice"| Data
   Eval -->|"suite_gate"| Loop
@@ -143,13 +144,13 @@ Platform packages, product plugins, and recipe packs are § 2.5 — not part of 
 flowchart LR
   subgraph platform [Astra_platform_training_center]
     Orch[Orchestrator_recipes_sandbox]
-    Pkgs[Data_Eval_Gym_RL_Tune]
+    Pkgs[Data_Eval_Gym_RL_Tune_PreTrain]
   end
   subgraph product [Product_use_case]
     Plugin[UseCasePlugin]
     Assets[oracle_cases_prompts_adapters]
   end
-  platform -->|"python_-m_astrarl_or_astratune.cli_--use-case"| product
+  platform -->|"python_-m_astrarl_astratune_astrapretrain.cli_--use-case"| product
 ```
 
 | Astra owns | Product owns |
@@ -160,10 +161,10 @@ flowchart LR
 
 #### Plugin call chain (`astra_plugin`)
 
-Product learner files are plugins, not standalone CLIs. Once `astrarl.make` / `astratune.make(..., use_execv=True).learn()` execs `python -m astrarl.cli|astratune.cli <cmd> --use-case <name> --workspace <dir>`, control flows through `astra_plugin` in three steps:
+Product learner files are plugins, not standalone CLIs. Once `astrarl.make` / `astratune.make` / `astrapretrain.make(..., use_execv=True).learn()` execs `python -m astrarl.cli|astratune.cli|astrapretrain.cli <cmd> --use-case <name> --workspace <dir>`, control flows through `astra_plugin` in three steps:
 
 ```text
-python -m astrarl.cli | astratune.cli <cmd> --use-case <name> --workspace <dir> [learner flags]
+python -m astrarl.cli | astratune.cli | astrapretrain.cli <cmd> --use-case <name> --workspace <dir> [learner flags]
   │  1. os.chdir(workspace) + ensure_workspace_on_path(workspace)
   │     (adds <workspace>/.astra_plugins & <parent>/.astra_plugins so branded names
   │      like `ensemble` do not collide with top-level files like repo-root ensemble.py)
@@ -187,7 +188,7 @@ python -m astrarl.cli | astratune.cli <cmd> --use-case <name> --workspace <dir> 
 |---|---|---|
 | **A. Hook bag (`make_hooks`)** | `astrarl.cli`: `grpo`, `agrpo`, `opd`; `astratune.cli`: `dpo`, `rlcd` | Astra validates `plugin.make_hooks(cmd)` via `validate_hooks(cmd, hooks)` and runs the platform loop (`run_*`), calling into `hooks.*` for product data, prompts, reward/oracle, eval, and checkpoint wrappers (`astratune.lora_io`). |
 | **B. Harvest runner (`get_runner`)** | `astratune.cli`: `distill`, `rft`, `star` | Astra invokes `plugin.get_runner(cmd)(args)`; the product runs teacher/rejection/STaR harvest and hands tokenized survivors back to `astratune.ce_loop.run_ce_lora_steps(...)`. |
-| **C. parse_args only** | `astratune.cli`: `sft`; `astrapretrain.cli`: `cpt`, `rpt` | Plugin supplies CLI defaults/paths via `parse_args`. AstraTune runs `run_sft_train(args)` over chat JSONL. AstraPreTrain runs `run_cpt_train(args)` (full-sequence CE, `mask_prompt` false) or `run_rpt_train(args)` over `{"text"}` JSONL. The RPT reward is platform-owned (the corpus is the label). An empty use-case uses the platform parser and the packaged smoke corpus. |
+| **C. parse_args only** | `astratune.cli`: `sft`; `astrapretrain.cli`: `cpt`, `rpt` | Plugin supplies CLI defaults/paths via `parse_args`. AstraTune runs `run_sft_train(args)` over chat JSONL. AstraPreTrain runs `run_cpt_train(args)` (full-sequence CE, `mask_prompt` false) or `run_rpt_train(args)` over `{"text"}` JSONL (local file or AstraData `dataset_id@rev`; strict resolution raises `FileNotFoundError` on missing custom paths). The RPT reward is platform-owned (the corpus is the label). An empty use-case uses the platform parser (and packaged smoke only when `--data` and `--dataset-id` are omitted or `*_smoke.jsonl`). |
 
 STaR: Ensemble Method C stays in the Ensemble pack (`ensemble_star_*`, Pattern B via `get_runner("star")` → `ce_loop`); general CoT demo uses platform recipes `reasoning_star_*` with **`use_case=demo_reasoning` at mission create** — not an Ensemble recipe family.
 
@@ -223,6 +224,23 @@ A task is the objective. An algorithm is the update rule under that task. `task_
 | **Mixed** | DPO can *harvest* pairs online then optimize offline; RFT samples then SFT | AstraTune | Collection ≠ the loss; workers stay dataset-family |
 
 AstraPreTrain owns continued pre-training. CPT (`cpt` / `mlx_cpt`) is offline full-sequence cross-entropy on raw `{"text"}` rows (`mask_prompt` false) with optional overlapping sequence chunking/packing (`--pack-sequences`), selecting the lowest held-out `Val loss` (`Iter N: Val loss`) snapshot for `best/`. RPT (`rpt` / `mlx_rpt`) is online GRPO on token-boundary corpus prefixes (arXiv:2506.08007): documents are encoded with `add_special_tokens=False` and sliced at token boundaries — optionally filtered by proxy top-$K$ Shannon entropy (`astrapretrain/entropy_filter.py`) so rollouts focus on high-uncertainty tokens — then scored with a byte-exact token-boundary prefix reward (`<think>...</think>` + `<prediction>...</prediction>`, preserving BPE leading spaces). Mixed groups update LoRA via `nn.value_and_grad`, per-completion gradient accumulation, `clip_grad_norm`, within-group GRPO advantages (`baseline_mode="group_mean"`), and DAPO clip-higher via `astrarl.mlx_grpo_step.collect_group` and `grpo_loss_single`; step-0 baseline eval seeds `best/` so regressions never overwrite it. The RPT goal metric is held-out reward rate (`Reward rate: p% (n/total)`), parsed by `_REWARD_RATE_RE`, and ranked in LM tournaments under `suite_id="rpt_prefix"`. Pivot safelists expose `learning_rate`/`iters` for CPT and `temp`/`num_generations`/`dynamic_sample_retries` for RPT. Routing GRPO stays `mlx_grpo_routing`. Platform recipes: `recipes/cpt_smoke_v1.yaml`, `recipes/rpt_smoke_v1.yaml`, and `recipes/rpt_reasoning_v1.yaml`.
+
+```mermaid
+flowchart LR
+  Data["AstraData dataset_id@rev (rpt_gsm8k / cpt_wikitext / local)"]
+  CPT["CPT (mlx_cpt): optional pack + full-seq CE"]
+  CPTBest["CPT best/ (lowest Val loss)"]
+  Filter["Token-boundary slice + optional top-K entropy filter"]
+  RPT["RPT (mlx_rpt): think/predict rollouts + prefix reward + GRPO"]
+  RPTBest["RPT best/ (regression-safe reward_rate)"]
+  Arena["LM Tournament (nlp_loss / rpt_prefix)"]
+
+  Data --> CPT --> CPTBest
+  Data --> Filter --> RPT --> RPTBest
+  CPTBest -.->|"optional warm-start --adapter"| RPT
+  CPTBest --> Arena
+  RPTBest --> Arena
+```
 
 Language-model PPO is not a reinforcement fine-tuning algorithm. PPO runs only as environment RL (including the AgentGym MLP policy). Rejection sampling (`rft`) keeps oracle-correct student completions and runs SFT on them. GRPO is **online** RL: scores on-policy **single-turn** rollouts with the routing oracle and a group-relative advantage. Agent GRPO (`agrpo`) is **online multi-turn** tool RL: K trajectories in AgentGym text (or e2e stubs), trajectory-level reward, GRPO over assistant turns — not routing `score_completion`. DPO is **offline** preference learning via AstraTune (`mlx_dpo`): the same oracle labels chosen/rejected pairs, then a preference loss trains on that set (no policy-gradient step on live rollouts). RLCD (AstraTune `mlx_rlcd`) trains a calibrated distribution over declared option strings after `Answer:` with a Brier (or log) score; Choice-facing runs use fixed `--cases` JSONL (offline data) with empty-rationale stage 1 to match live readout. Live Choice endpoints that post an empty rationale should use recipes with `empty_rationale: true`.
 
@@ -323,7 +341,7 @@ Where training runs.
 
 ### 2.8. Evaluator and introspection
 
-**AstraEval** owns authoritative mission gates when `suite_id@rev` is stamped: `suite.run(ckpt) → {primary, case_ids}`, suite ceilings at create, FailSlice emit into AstraData, and **Gym** tournament seeds (`2000 + ep`). On `/models/{id}`, Gym policies play from that checkpoint's `train_config` env (same table the Gym tournament uses). Routing / NLP LoRA cards use a Mini-backed prompt playground (`POST /registry/models/{id}/infer`); their Head-to-Head arena ranks registered suite metrics (`pass_rate` / `eval_loss`), not live rollouts. Search-based checkpoints (`trainer_type.txt` = `autodidactic_value`) have no policy, so they play by beam search over `value_net.pt` and score solved or not in the tournament. Arcade **benchmark / stress** helpers remain for introspection outside suite-gated missions. **Saliency** and a **policy auditor** (action distribution, entropy) explain Gym play pages.
+**AstraEval** owns authoritative mission gates when `suite_id@rev` is stamped: `suite.run(ckpt) → {primary, case_ids}`, suite ceilings at create, FailSlice emit into AstraData, and **Gym** tournament seeds (`2000 + ep`). On `/models/{id}`, Gym policies play from that checkpoint's `train_config` env (same table the Gym tournament uses). Routing / NLP LoRA cards use a Mini-backed prompt playground (`POST /registry/models/{id}/infer`); their Head-to-Head arena ranks registered suite metrics (`pass_rate` / `eval_loss` / `reward_rate` → `routing_bare` / `nlp_loss` / `rpt_prefix`), not live rollouts. Search-based checkpoints (`trainer_type.txt` = `autodidactic_value`) have no policy, so they play by beam search over `value_net.pt` and score solved or not in the tournament. Arcade **benchmark / stress** helpers remain for introspection outside suite-gated missions. **Saliency** and a **policy auditor** (action distribution, entropy) explain Gym play pages.
 
 **Registry names.** Disk auto-sync (`_auto_sync_disk_checkpoints` and the tournament fallback) labels Gym rows `{Algo} {EnvId} ({mission8})`. `_algo_label_for_checkpoint` prefers `best_model_algo.txt`, else `canonicalize_algorithm` on `train_config.algorithm` (`SB3 PPO` → `PPO`, `custom_actor_critic` / `Actor-Critic` → `ActorCritic`). LoRA cards are registered manually as `astra-…` (no adapter auto-sync).
 
