@@ -283,7 +283,7 @@ class CodeSafetyClassifier:
             and re.search(r"\b(?:astrarl|astratune|astrapretrain)\.make\s*\(", code_only)
             and re.search(r"use_execv\s*=\s*True", code_only)
             and re.search(
-                r"mlx_grpo_routing|mlx_grpo_traj|mlx_opd|mlx_sft|mlx_dpo|mlx_distill|"
+                r"mlx_grpo_routing|mlx_grpo_traj|mlx_grpo_generic|mlx_opd|mlx_sft|mlx_dpo|mlx_distill|"
                 r"mlx_rft|mlx_star|mlx_rlcd|mlx_cpt|mlx_rpt|astrarl\.cli|astratune\.cli|astrapretrain\.cli",
                 script,
             )

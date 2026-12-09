@@ -212,25 +212,20 @@ def run_grpo_routing_train(args, hooks) -> None:
     prompts_per_step = max(1, int(getattr(args, "prompts_per_step", 1) or 1))
     ppo_epochs = max(1, int(getattr(args, "ppo_epochs", 1) or 1))
     kl_beta = float(getattr(args, "kl_beta", 0.0) or 0.0)
+    from astratune.lora_io import (
+        install_trainable as _default_install_trainable,
+        snapshot_trainable as _default_snapshot_trainable,
+    )
+    snapshot_fn = getattr(hooks, "snapshot_trainable", None) or _default_snapshot_trainable
+    install_fn = getattr(hooks, "install_trainable", None) or _default_install_trainable
     ref_snap = None
-    if kl_beta > 0 and hasattr(hooks, "snapshot_trainable"):
-        ref_snap = hooks.snapshot_trainable(model)
+    if kl_beta > 0:
+        ref_snap = snapshot_fn(model)
         print(f"KL tether: kl_beta={kl_beta} (frozen warm-start LoRA snapshot)")
     print(
         f"GRPO baseline_mode={baseline_mode} prompts_per_step={prompts_per_step} "
         f"ppo_epochs={ppo_epochs} kl_beta={kl_beta}"
     )
-
-    def _frozen_ref_lp(prompt_ids, cids):
-        if ref_snap is None or not cids:
-            return None
-        current = hooks.snapshot_trainable(model)
-        hooks.install_trainable(model, ref_snap)
-        try:
-            return ref_log_prob(model, prompt_ids, cids)
-        finally:
-            hooks.install_trainable(model, current)
-            mx.clear_cache()
 
     for step in range(1, args.iters + 1):
         step_groups: list[tuple] = []
@@ -308,60 +303,85 @@ def run_grpo_routing_train(args, hooks) -> None:
         if not step_groups:
             continue
 
-        # ── 3–5. PPO epochs: capture old_lp once, then update so clip can engage ─
+        # ── 3. Capture old_log_probs & frozen ref_log_probs once before PPO epochs ─
+        # Stored in local per-group lists (never mutating shared `case` dicts,
+        # which can appear multiple times in step_groups when prompts_per_step > 1).
+        model.eval()
+        old_lps_by_group: list[list[float]] = []
+        for _case, _comps, _rews, _advs, prompt_ids, all_comp_ids in step_groups:
+            group_old = []
+            for cids in all_comp_ids:
+                lp = ref_log_prob(model, prompt_ids, cids) if len(cids) > 0 else 0.0
+                group_old.append(lp)
+                mx.clear_cache()
+            old_lps_by_group.append(group_old)
+
+        if kl_beta > 0 and ref_snap is not None:
+            current_snap = snapshot_fn(model)
+            install_fn(model, ref_snap)
+            frozen_lps_by_group: list[list[float | None]] = []
+            try:
+                for _case, _comps, _rews, _advs, prompt_ids, all_comp_ids in step_groups:
+                    group_frz = []
+                    for cids in all_comp_ids:
+                        flp = ref_log_prob(model, prompt_ids, cids) if len(cids) > 0 else None
+                        group_frz.append(flp)
+                        mx.clear_cache()
+                    frozen_lps_by_group.append(group_frz)
+            finally:
+                install_fn(model, current_snap)
+                mx.clear_cache()
+        else:
+            frozen_lps_by_group = [
+                [None] * len(all_comp_ids)
+                for _case, _comps, _rews, _advs, _pids, all_comp_ids in step_groups
+            ]
+
+        # ── 4–5. PPO epochs: update so ratio clipping can engage on epoch >= 1 ─
         loss_float = 0.0
         report_case = step_groups[0][0]
         report_rewards = step_groups[0][2]
-        for epoch in range(ppo_epochs):
+        for _epoch in range(ppo_epochs):
+            model.train()
             accumulated_grads = None
             total_loss_float = 0.0
             n_terms = 0
-            for case, completions, rewards, advantages, prompt_ids, all_comp_ids in step_groups:
-                model.eval()
-                if epoch == 0:
-                    old_log_probs = []
-                    frozen_lps = []
-                    for cids in all_comp_ids:
-                        lp = ref_log_prob(model, prompt_ids, cids) if len(cids) > 0 else 0.0
-                        old_log_probs.append(lp)
-                        frozen_lps.append(_frozen_ref_lp(prompt_ids, cids) if kl_beta > 0 else None)
-                        mx.clear_cache()
-                    case["_grpo_old_lps"] = old_log_probs
-                    case["_grpo_frozen_lps"] = frozen_lps
-                else:
-                    old_log_probs = case["_grpo_old_lps"]
-                    frozen_lps = case["_grpo_frozen_lps"]
-
-                model.train()
-                K = max(1, len(all_comp_ids))
+            for (
+                (_case, _comps, _rews, advantages, prompt_ids, all_comp_ids),
+                old_log_probs,
+                frozen_lps,
+            ) in zip(step_groups, old_lps_by_group, frozen_lps_by_group):
                 for comp_ids, adv, old_lp, frz in zip(
                     all_comp_ids, advantages, old_log_probs, frozen_lps,
                 ):
-                    (loss_i, ntoks_i), grads_i = loss_and_grad_fn(
+                    if not comp_ids:
+                        continue
+                    (loss_i, _ntoks_i), grads_i = loss_and_grad_fn(
                         model, prompt_ids, comp_ids, float(adv), old_lp,
                         eps_low, eps_high, kl_beta, frz,
                     )
                     mx.eval(loss_i, grads_i)
                     total_loss_float += float(loss_i)
                     n_terms += 1
-                    scale = 1.0 / (K * len(step_groups))
                     if accumulated_grads is None:
-                        accumulated_grads = tree_map(lambda g: g * scale, grads_i)
+                        accumulated_grads = grads_i
                     else:
                         accumulated_grads = tree_map(
-                            lambda a, g: a + g * scale, accumulated_grads, grads_i
+                            lambda a, g: a + g, accumulated_grads, grads_i
                         )
                     mx.clear_cache()
 
             if accumulated_grads is None or n_terms == 0:
                 continue
+            inv_n = 1.0 / n_terms
+            accumulated_grads = tree_map(lambda g: g * inv_n, accumulated_grads)
             accumulated_grads, _ = optim.clip_grad_norm(
                 accumulated_grads, max_norm=args.max_grad_norm
             )
             optimizer.update(model, accumulated_grads)
             mx.eval(model.parameters(), optimizer.state)
             mx.clear_cache()
-            loss_float = total_loss_float / max(1, n_terms)
+            loss_float = total_loss_float / n_terms
 
         step_losses.append(loss_float)
         case = report_case

@@ -51,7 +51,7 @@ def cmd_grpo_generic(args: argparse.Namespace) -> None:
         raise SystemExit("use-case plugin missing make_hooks")
     try:
         hooks = make("grpo_generic")
-    except Exception:
+    except (KeyError, ValueError):
         hooks = make("grpo")
     hooks = validate_hooks("grpo_generic", hooks)
     run_grpo_generic_train(_ns_from_args(args), hooks)

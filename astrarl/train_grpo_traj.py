@@ -85,6 +85,18 @@ def run_grpo_traj_train(args, hooks) -> None:
     )
 
     baseline_mode = str(getattr(args, "baseline_mode", "group_mean") or "group_mean")
+    ppo_epochs = max(1, int(getattr(args, "ppo_epochs", 1) or 1))
+    kl_beta = float(getattr(args, "kl_beta", 0.0) or 0.0)
+    from astratune.lora_io import (
+        install_trainable as _default_install_trainable,
+        snapshot_trainable as _default_snapshot_trainable,
+    )
+    snapshot_fn = getattr(hooks, "snapshot_trainable", None) or _default_snapshot_trainable
+    install_fn = getattr(hooks, "install_trainable", None) or _default_install_trainable
+    ref_snap = snapshot_fn(model) if kl_beta > 0 else None
+    if kl_beta > 0:
+        print(f"KL tether: kl_beta={kl_beta} (frozen warm-start LoRA snapshot)")
+    print(f"AGRPO baseline_mode={baseline_mode} ppo_epochs={ppo_epochs} kl_beta={kl_beta}")
 
     for step in range(1, args.iters + 1):
         # ── K rollouts of the SAME task (sample once outside the K loop) ───────
@@ -123,7 +135,7 @@ def run_grpo_traj_train(args, hooks) -> None:
         else:
             advantages = compute_advantages(rewards, baseline=reward_ema)
 
-        # Reference log-probs per turn
+        # Reference log-probs per turn (captured once before PPO epochs)
         model.eval()
         old_lps: list[list[float]] = []
         for traj in trajectories:
@@ -136,47 +148,72 @@ def run_grpo_traj_train(args, hooks) -> None:
                 mx.clear_cache()
             old_lps.append(turn_lps)
 
-        # Gradient accumulation across all turns of all trajectories
-        model.train()
-        K = len(trajectories)
-        accumulated_grads = None
-        total_loss_float = 0.0
-        n_updates = 0
-
-        for traj, adv, turn_old in zip(trajectories, advantages, old_lps):
-            if not traj["turns"]:
-                continue
-            for turn, old_lp in zip(traj["turns"], turn_old):
-                if not turn["comp_ids"]:
-                    continue
-                (loss_i, _ntoks), grads_i = loss_and_grad_fn(
-                    model, turn["prompt_ids"], turn["comp_ids"],
-                    float(adv), old_lp, eps_low, eps_high,
-                )
-                mx.eval(loss_i, grads_i)
-                total_loss_float += float(loss_i)
-                n_updates += 1
-                if accumulated_grads is None:
-                    accumulated_grads = tree_map(lambda g: g / max(1, K), grads_i)
-                else:
-                    accumulated_grads = tree_map(
-                        lambda a, g: a + g / max(1, K), accumulated_grads, grads_i,
-                    )
+        if kl_beta > 0 and ref_snap is not None:
+            cur_snap = snapshot_fn(model)
+            install_fn(model, ref_snap)
+            frozen_lps: list[list[float | None]] = []
+            try:
+                for traj in trajectories:
+                    turn_frz = []
+                    for turn in traj["turns"]:
+                        if not turn["comp_ids"]:
+                            turn_frz.append(None)
+                            continue
+                        turn_frz.append(ref_log_prob(model, turn["prompt_ids"], turn["comp_ids"]))
+                        mx.clear_cache()
+                    frozen_lps.append(turn_frz)
+            finally:
+                install_fn(model, cur_snap)
                 mx.clear_cache()
+        else:
+            frozen_lps = [[None] * len(traj["turns"]) for traj in trajectories]
 
-        if accumulated_grads is None or n_updates == 0:
+        # PPO epochs with gradient accumulation across all turns of all trajectories
+        K = max(1, len(trajectories))
+        total_loss_float = 0.0
+        any_update = False
+        for _epoch in range(ppo_epochs):
+            model.train()
+            accumulated_grads = None
+            epoch_loss = 0.0
+            n_updates = 0
+
+            for traj, adv, turn_old, turn_frz in zip(trajectories, advantages, old_lps, frozen_lps):
+                if not traj["turns"]:
+                    continue
+                for turn, old_lp, frz in zip(traj["turns"], turn_old, turn_frz):
+                    if not turn["comp_ids"]:
+                        continue
+                    (loss_i, _ntoks), grads_i = loss_and_grad_fn(
+                        model, turn["prompt_ids"], turn["comp_ids"],
+                        float(adv), old_lp, eps_low, eps_high, kl_beta, frz,
+                    )
+                    mx.eval(loss_i, grads_i)
+                    epoch_loss += float(loss_i)
+                    n_updates += 1
+                    if accumulated_grads is None:
+                        accumulated_grads = tree_map(lambda g: g / K, grads_i)
+                    else:
+                        accumulated_grads = tree_map(
+                            lambda a, g: a + g / K, accumulated_grads, grads_i,
+                        )
+                    mx.clear_cache()
+
+            if accumulated_grads is None or n_updates == 0:
+                break
+
+            total_loss_float = epoch_loss / n_updates
+            accumulated_grads, _ = optim.clip_grad_norm(
+                accumulated_grads, max_norm=args.max_grad_norm
+            )
+            optimizer.update(model, accumulated_grads)
+            mx.eval(model.parameters(), optimizer.state)
+            mx.clear_cache()
+            any_update = True
+
+        if not any_update:
             print(f"Step {step:4d} | SKIP (no valid turns)")
             continue
-
-        # Average loss over turns for logging; grads already /K per traj
-        total_loss_float /= max(1, n_updates)
-
-        accumulated_grads, _ = optim.clip_grad_norm(
-            accumulated_grads, max_norm=args.max_grad_norm
-        )
-        optimizer.update(model, accumulated_grads)
-        mx.eval(model.parameters(), optimizer.state)
-        mx.clear_cache()
 
         if step % args.steps_per_report == 0:
             r_str = " ".join(f"{r:.2f}" for r in rewards)

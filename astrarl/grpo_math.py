@@ -62,6 +62,14 @@ def ref_log_prob(model: Any, prompt_ids: list[int], comp_ids: list[int]) -> floa
     return float(lp)
 
 
+def kl_k3_scalar(new_log_prob: float, ref_log_prob_val: float, max_abs_log_ratio: float = 20.0) -> float:
+    """Schulman k3 unbiased non-negative KL estimator: exp(r) - r - 1 >= 0,
+    where r = log π_ref - log π_θ. Equals 0 with zero derivative at π_θ == π_ref.
+    """
+    r = max(-max_abs_log_ratio, min(max_abs_log_ratio, float(ref_log_prob_val) - float(new_log_prob)))
+    return math.exp(r) - r - 1.0
+
+
 def grpo_loss_single(
     model: Any,
     prompt_ids: list[int],
@@ -76,7 +84,8 @@ def grpo_loss_single(
     """PPO-clipped GRPO loss for one (prompt, completion, advantage) triple.
 
     DAPO-lite clip-higher: clip into [1-ε_low, 1+ε_high] (symmetric when equal).
-    Optional ``kl_beta * (log π_θ − log π_ref)`` when ``frozen_ref_log_prob`` is set
+    Optional non-negative Schulman k3 KL penalty ``kl_beta * (exp(r) - r - 1)``
+    with ``r = log π_ref - log π_θ`` when ``frozen_ref_log_prob`` is set
     (warm-start LoRA snapshot), default off (``kl_beta=0``).
     """
     import mlx.core as mx
@@ -87,5 +96,7 @@ def grpo_loss_single(
     adv = mx.array(float(advantage))
     loss = -mx.minimum(ratio * adv, clipped * adv)
     if kl_beta and frozen_ref_log_prob is not None:
-        loss = loss + float(kl_beta) * (new_lp - float(frozen_ref_log_prob))
+        log_ratio = mx.clip(float(frozen_ref_log_prob) - new_lp, -20.0, 20.0)
+        kl = mx.exp(log_ratio) - log_ratio - 1.0
+        loss = loss + float(kl_beta) * kl
     return loss, len(comp_ids)

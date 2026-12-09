@@ -70,6 +70,29 @@ def trainable_param_counts(model: Any) -> tuple[int, int]:
     return int(n_trainable), int(n_total)
 
 
+def snapshot_trainable(model: Any) -> list[tuple[str, Any]]:
+    """Copy current trainable (LoRA) weights into an isolated in-memory snapshot.
+
+    Used for 1-model KL tethering (``kl_beta > 0``) on 24 GB unified memory
+    without loading a second copy of the base model.
+    """
+    import mlx.core as mx
+    from mlx.utils import tree_flatten
+
+    snap = [(k, mx.array(v)) for k, v in tree_flatten(model.trainable_parameters())]
+    if snap:
+        mx.eval([v for _, v in snap])
+    return snap
+
+
+def install_trainable(model: Any, snapshot: list[tuple[str, Any]]) -> None:
+    """Restore trainable (LoRA) weights from a ``snapshot_trainable`` list."""
+    import mlx.core as mx
+
+    model.load_weights(snapshot, strict=False)
+    mx.eval(model.trainable_parameters())
+
+
 def save_lora_checkpoint(
     model: Any,
     save_dir: Union[str, Path],

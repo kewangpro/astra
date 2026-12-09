@@ -127,7 +127,7 @@ hyperparameters one of these pivots can actually affect, within these bounds:
   - "temp" (sampling temperature): 0.7 – 1.5           (dpo/grpo)
   - "temp" (RFT/OPD/RLCD): 0.7 – 1.0   (pivots above 1.0 collapsed 7b6c78a6 and 6f4204c7)
   - "k_collect" (DPO only — candidates sampled per case): 4 – 16
-  - "num_generations" (GRPO/OPD/RLCD — rollouts per prompt): 2 – 4
+  - "num_generations": 2 – 8 (GRPO/AGRPO/RPT) | 2 – 4 (OPD/RLCD — rollouts per prompt)
   - "iters" (distill only — mlx_lm.lora training steps): 200 – 800
   - "k_samples" (RFT only — completions sampled per case before filtering): 4 – 16
   - "temp" applies to rft/opd/rlcd as well as dpo/grpo: rft, opd, and rlcd need temperature > 0 so

@@ -1,8 +1,9 @@
 """Generic (non-routing) GRPO trainer — JSONL prompts + RewardPlugin.
 
-Used for Query Understanding / Reason-on-GAP once Ensemble supplies hooks.
-Mirrors routing GRPO math (group_mean, optional kl_beta / ppo_epochs) without
-routing case-pool / EMAIL_CASES coupling.
+Used for Query Understanding / Reason-on-GAP once a product plugin supplies hooks.
+Mirrors routing GRPO math (within-group advantages, Schulman k3 KL tether,
+PPO epochs, multi-prompt gradient accumulation) without routing case-pool /
+EMAIL_CASES coupling.
 """
 from __future__ import annotations
 
@@ -11,11 +12,6 @@ import random
 import time
 from pathlib import Path
 from typing import Any
-
-import mlx.core as mx
-import mlx.nn as nn
-import mlx.optimizers as optim
-from mlx.utils import tree_map
 
 from astrarl.grpo_math import grpo_loss_single, ref_log_prob
 from astrarl.mlx_grpo_step import collect_group
@@ -39,8 +35,18 @@ def load_jsonl_cases(path: Path) -> list[dict[str, Any]]:
     return rows
 
 
-def run_grpo_generic_train(args, hooks) -> None:
+def run_grpo_generic_train(args, hooks) -> dict[str, Any]:
     """Train with ``hooks.make_reward_plugin`` / ``load_cases`` / tokenize helpers."""
+    import mlx.core as mx
+    import mlx.nn as nn
+    import mlx.optimizers as optim
+    from mlx.utils import tree_map
+
+    from astratune.lora_io import (
+        install_trainable as _default_install_trainable,
+        snapshot_trainable as _default_snapshot_trainable,
+    )
+
     print(f"Loading model: {args.model}")
     model, tokenizer = hooks.mlx_load(args.model)
     hooks.apply_lora(
@@ -50,8 +56,9 @@ def run_grpo_generic_train(args, hooks) -> None:
         dropout=args.lora_dropout,
         scale=args.lora_scale,
     )
-    if not getattr(args, "no_warmstart", False) and Path(getattr(args, "adapter", "") or "").exists():
-        loaded = hooks.warm_start_lora(model, args.adapter, strict=False)
+    adapter = getattr(args, "adapter", "") or ""
+    if not getattr(args, "no_warmstart", False) and adapter and Path(adapter).exists():
+        loaded = hooks.warm_start_lora(model, adapter, strict=False)
         print(f"Warm-start from: {loaded}")
     else:
         print("Cold start (no adapter loaded)")
@@ -85,31 +92,35 @@ def run_grpo_generic_train(args, hooks) -> None:
     kl_beta = float(getattr(args, "kl_beta", 0.0) or 0.0)
     dynamic_retries = int(getattr(args, "dynamic_sample_retries", 0) or 0)
     reward_ema = 0.0
-    ref_snap = None
-    if kl_beta > 0 and hasattr(hooks, "snapshot_trainable"):
-        ref_snap = hooks.snapshot_trainable(model)
+
+    snapshot_fn = getattr(hooks, "snapshot_trainable", None) or _default_snapshot_trainable
+    install_fn = getattr(hooks, "install_trainable", None) or _default_install_trainable
+    ref_snap = snapshot_fn(model) if kl_beta > 0 else None
 
     save_dir = Path(args.save_dir)
     save_dir.mkdir(parents=True, exist_ok=True)
+    best_dir = save_dir / "best"
     if hasattr(hooks, "write_adapter_config"):
         hooks.write_adapter_config(save_dir, args)
 
+    # Seed best/ at baseline so checkpoints/best/ always exists and regressions never clobber it.
+    best_score: float | None = None
+    if hasattr(hooks, "maybe_eval"):
+        model.eval()
+        base_score = hooks.maybe_eval(model, tokenizer, args, 0)
+        if isinstance(base_score, (int, float)):
+            best_score = float(base_score)
+    if hasattr(hooks, "save_final_adapter"):
+        hooks.save_final_adapter(model, best_dir, args)
+
     print(
         f"Generic GRPO: n={len(cases)} baseline={baseline_mode} "
-        f"K={args.num_generations} kl_beta={kl_beta} ppo_epochs={ppo_epochs}"
+        f"K={args.num_generations} prompts_per_step={prompts_per_step} "
+        f"kl_beta={kl_beta} ppo_epochs={ppo_epochs}"
     )
     t0 = time.time()
-
-    def _frozen_lp(prompt_ids, cids):
-        if ref_snap is None or not cids:
-            return None
-        cur = hooks.snapshot_trainable(model)
-        hooks.install_trainable(model, ref_snap)
-        try:
-            return ref_log_prob(model, prompt_ids, cids)
-        finally:
-            hooks.install_trainable(model, cur)
-            mx.clear_cache()
+    updated_steps = 0
+    skipped_steps = 0
 
     for step in range(1, int(args.iters) + 1):
         groups = []
@@ -137,33 +148,53 @@ def run_grpo_generic_train(args, hooks) -> None:
             groups.append((case, group, prompt_ids, comp_ids))
 
         if not groups:
+            skipped_steps += 1
             print(f"Step {step:4d} | SKIP (no usable groups)")
             continue
 
+        # Capture old_lps and frozen ref_lps once before PPO epochs (no mutation of case dicts).
+        model.eval()
+        old_lps_by_group: list[list[float]] = []
+        for _case, _group, prompt_ids, comp_ids in groups:
+            old_lps = []
+            for cids in comp_ids:
+                old_lps.append(ref_log_prob(model, prompt_ids, cids) if cids else 0.0)
+                mx.clear_cache()
+            old_lps_by_group.append(old_lps)
+
+        if kl_beta > 0 and ref_snap is not None:
+            cur_snap = snapshot_fn(model)
+            install_fn(model, ref_snap)
+            frz_lps_by_group: list[list[float | None]] = []
+            try:
+                for _case, _group, prompt_ids, comp_ids in groups:
+                    frz_lps = []
+                    for cids in comp_ids:
+                        frz_lps.append(ref_log_prob(model, prompt_ids, cids) if cids else None)
+                        mx.clear_cache()
+                    frz_lps_by_group.append(frz_lps)
+            finally:
+                install_fn(model, cur_snap)
+                mx.clear_cache()
+        else:
+            frz_lps_by_group = [
+                [None] * len(comp_ids) for _case, _group, _pids, comp_ids in groups
+            ]
+
         loss_float = 0.0
-        for epoch in range(ppo_epochs):
+        for _epoch in range(ppo_epochs):
+            model.train()
             accumulated = None
             n_terms = 0
             total_loss = 0.0
-            for case, group, prompt_ids, comp_ids in groups:
-                model.eval()
-                if epoch == 0:
-                    old_lps = []
-                    frz_lps = []
-                    for cids in comp_ids:
-                        old_lps.append(ref_log_prob(model, prompt_ids, cids) if cids else 0.0)
-                        frz_lps.append(_frozen_lp(prompt_ids, cids) if kl_beta > 0 else None)
-                        mx.clear_cache()
-                    case["_old"] = old_lps
-                    case["_frz"] = frz_lps
-                else:
-                    old_lps = case["_old"]
-                    frz_lps = case["_frz"]
-                model.train()
-                K = max(1, len(comp_ids))
+            for (_case, group, prompt_ids, comp_ids), old_lps, frz_lps in zip(
+                groups, old_lps_by_group, frz_lps_by_group,
+            ):
                 for cids, adv, old_lp, frz in zip(
                     comp_ids, group.advantages, old_lps, frz_lps,
                 ):
+                    if not cids:
+                        continue
                     (loss_i, _), grads = loss_and_grad_fn(
                         model, prompt_ids, cids, float(adv), old_lp,
                         eps_low, eps_high, kl_beta, frz,
@@ -171,32 +202,46 @@ def run_grpo_generic_train(args, hooks) -> None:
                     mx.eval(loss_i, grads)
                     total_loss += float(loss_i)
                     n_terms += 1
-                    scale = 1.0 / (K * len(groups))
                     if accumulated is None:
-                        accumulated = tree_map(lambda g: g * scale, grads)
+                        accumulated = grads
                     else:
                         accumulated = tree_map(
-                            lambda a, g: a + g * scale, accumulated, grads,
+                            lambda a, g: a + g, accumulated, grads,
                         )
                     mx.clear_cache()
-            if accumulated is None:
+            if accumulated is None or n_terms == 0:
                 continue
+            inv_n = 1.0 / n_terms
+            accumulated = tree_map(lambda g: g * inv_n, accumulated)
             accumulated, _ = optim.clip_grad_norm(accumulated, max_norm=args.max_grad_norm)
             optimizer.update(model, accumulated)
             mx.eval(model.parameters(), optimizer.state)
             mx.clear_cache()
-            loss_float = total_loss / max(1, n_terms)
+            loss_float = total_loss / n_terms
 
+        updated_steps += 1
         if step % max(1, int(getattr(args, "steps_per_report", 1))) == 0:
             print(
                 f"Step {step:4d}/{args.iters} | loss={loss_float:.4f} | "
                 f"ema={reward_ema:.3f} | {time.time() - t0:.0f}s"
             )
         if hasattr(hooks, "maybe_eval") and step % max(1, int(getattr(args, "steps_per_eval", 25))) == 0:
-            hooks.maybe_eval(model, tokenizer, args, step)
+            model.eval()
+            score = hooks.maybe_eval(model, tokenizer, args, step)
+            if isinstance(score, (int, float)) and (best_score is None or float(score) > best_score):
+                best_score = float(score)
+                if hasattr(hooks, "save_final_adapter"):
+                    hooks.save_final_adapter(model, best_dir, args)
         if step % max(1, int(getattr(args, "save_every", 25))) == 0 and hasattr(hooks, "save_checkpoint"):
             hooks.save_checkpoint(model, save_dir, step)
 
     if hasattr(hooks, "save_final_adapter"):
         hooks.save_final_adapter(model, save_dir, args)
+        if best_score is None:
+            hooks.save_final_adapter(model, best_dir, args)
     print(f"Generic GRPO done in {(time.time() - t0) / 60:.1f} min → {save_dir}")
+    return {
+        "updated_steps": updated_steps,
+        "skipped_steps": skipped_steps,
+        "best_score": best_score,
+    }

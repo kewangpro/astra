@@ -3074,16 +3074,24 @@ def _resolve_hyperparams(
             if _k in (plan_hp or {}) and plan_hp[_k]:
                 hp[_k] = plan_hp[_k]
         # DAPO-lite / rollout backend: recipe defaults + explicit plan overrides
-        # (not in the temp/num_generations pivot safelist — they are opt-in experiment knobs).
-        if (task_type or env_id) in ("grpo", "ensemble_grpo_1b_v1") or env_id in (
-            "grpo", "ensemble_grpo_1b_v1", "grpo/1b", "grpo/1b_v1",
+        # (not in the temp/num_generations pivot safelist — opt-in experiment knobs).
+        if (task_type or env_id) in ("grpo", "agrpo", "ensemble_grpo_1b_v1") or env_id in (
+            "grpo", "agrpo", "ensemble_grpo_1b_v1", "grpo/1b", "grpo/1b_v1",
         ):
             for _k in (
                 "clip_epsilon_low", "clip_epsilon_high", "dynamic_sample_retries",
                 "rollout_backend", "rollout_base_url", "rollout_api_key", "rollout_model",
+            ):
+                if _k in plan_hp and plan_hp[_k] is not None:
+                    hp[_k] = plan_hp[_k]
+            # Online-GRPO safety & stability pins: recipe-authoritative when pinned
+            # (e.g. no_auto_cases: true or kl_beta cannot be flipped off by plan_hp).
+            for _k in (
                 "no_auto_cases", "no_auto_focus",
                 "baseline_mode", "kl_beta", "ppo_epochs", "prompts_per_step",
             ):
+                if _k in recipe_hp:
+                    continue
                 if _k in plan_hp and plan_hp[_k] is not None:
                     hp[_k] = plan_hp[_k]
         # warm_start_adapter comes from Mission.last_checkpoint_path (state_machine,
@@ -4029,7 +4037,16 @@ class CodeGenerator:
         else:
             adapter_kwarg = f'adapter="{adapter_val}",'
         _e2e = (hp.get("e2e_cases") or "").strip()
-        e2e_cases_kwarg = f'e2e_cases="{_e2e}",' if _e2e else ""
+        _extra_agrpo: list[str] = []
+        if _e2e:
+            _extra_agrpo.append(f'e2e_cases="{_e2e}",')
+        if hp.get("baseline_mode"):
+            _extra_agrpo.append(f'baseline_mode="{hp["baseline_mode"]}",')
+        if hp.get("kl_beta") is not None and float(hp.get("kl_beta") or 0) > 0:
+            _extra_agrpo.append(f'kl_beta={float(hp["kl_beta"])},')
+        if hp.get("ppo_epochs") is not None and int(hp.get("ppo_epochs") or 1) > 1:
+            _extra_agrpo.append(f'ppo_epochs={int(hp["ppo_epochs"])},')
+        e2e_cases_kwarg = "\n    ".join(_extra_agrpo)
         return {
             "mission_id": mission_id,
             "finetune_dir": hp.get("finetune_dir", "/Users/kewang/finetune"),
