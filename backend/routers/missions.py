@@ -100,66 +100,64 @@ def _reject_unreachable_target(
             continue
 
 
+_PROVENANCE_PREFIX_RE = re.compile(
+    r"(?:"
+    r"\bwarm[- ]?start(?:ing|ed)?(?:\s+from)?"
+    r"|\bafter"
+    r"|\bfrom(?:\s+the)?"
+    r"|\bfollowing"
+    r"|\bresum(?:e|ing)(?:\s+from)?"
+    r"|\bon\s+top\s+of"
+    r")\s+(?:an?\s+|the\s+|prior\s+|previous\s+)?$",
+    re.IGNORECASE,
+)
+
+# Ordered pattern table: (task_type, regex, specificity).
+# Earliest non-provenance match wins; higher specificity breaks ties at the same
+# start offset (e.g. "on-policy distill" > "distill", "agent grpo" > "grpo").
+_GOAL_METHOD_PATTERNS: tuple[tuple[str, re.Pattern[str], int], ...] = (
+    ("opd", re.compile(r"\bon[- ]policy\s+distill(?:ation)?\b|\bopd\b"), 3),
+    ("agrpo", re.compile(r"\b(?:agent\s+grpo|agentic\s+rl|trajectory\s+grpo|multi[- ]?turn\s+tool|agrpo)\b"), 3),
+    ("rpt", re.compile(r"\b(?:reinforcement\s+pre[- ]?train(?:ing)?|rpt)\b"), 3),
+    ("cpt", re.compile(r"\b(?:continued\s+pre[- ]?train(?:ing)?|cpt)\b"), 3),
+    ("rlcd", re.compile(r"\b(?:calibrated\s+decision|decision\s+foundation|rlcd)\b"), 3),
+    ("rft", re.compile(r"\b(?:rejection[- ]sampling|rft)\b"), 3),
+    ("star", re.compile(r"\b(?:self[- ]taught\s+reasoner|star)\b|rationaliz"), 3),
+    ("dpo", re.compile(r"\bdpo\b"), 2),
+    ("grpo", re.compile(r"\bgrpo\b"), 2),
+    # Exclude hyphen/slash-joined model names such as DeepSeek-R1-Distill-Qwen.
+    ("distill", re.compile(r"(?<![-/])\bdistill(?:ation)?\b(?![-/])"), 2),
+    ("sft", re.compile(r"\b(?:supervised\s+fine[- ]?tuning|sft)\b"), 2),
+    ("mlx_lora", re.compile(r"\bmlx[-_ ]lora\b"), 2),
+    ("hstu", re.compile(r"\b(?:hstu|movielens)\b|generative\s+recommend"), 2),
+    ("ml", re.compile(r"\b(?:scikit-learn|sklearn|classifier|randomforest|logisticregression|iris|digits|breast_cancer|wine)\b"), 2),
+)
+
+
 def _infer_task_type_from_goal(goal: str, default: str = "rl") -> str:
-    """Infer task_type from semantic keywords in the goal text."""
+    """Infer task_type from semantic keywords in the goal text.
+
+    Prefers primary (non-provenance) mentions over warm-start/parent references
+    (e.g. "GRPO warm-start distill 8ff3d13d" → "grpo", "After distill, run GRPO"
+    → "grpo") and ignores hyphenated model names like "DeepSeek-R1-Distill-Qwen".
+    """
     g = goal.lower()
     if "post-training" in g or "post training" in g or "post_training" in g:
         return "post-training"
-    if re.search(r"\bstar\b", g) or "self-taught reasoner" in g or "self taught reasoner" in g or "rationaliz" in g:
-        return "star"
-    if "rejection-sampling" in g or "rejection sampling" in g or re.search(r"\brft\b", g):
-        return "rft"
-    # OPD before plain "distill" — "on-policy distillation" contains "distillation".
-    if (
-        re.search(r"\brlcd\b", g)
-        or "calibrated decision" in g
-        or "decision foundation" in g
-    ):
-        return "rlcd"
-    if re.search(r"\bopd\b", g) or "on-policy distill" in g or "on policy distill" in g:
-        return "opd"
-    if "distill" in g or "distillation" in g:
-        return "distill"
-    if re.search(r"\bdpo\b", g):
-        return "dpo"
-    if (
-        re.search(r"\bagrpo\b", g)
-        or "agent grpo" in g
-        or "agentic rl" in g
-        or "trajectory grpo" in g
-        or "multi-turn tool" in g
-        or "multiturn tool" in g
-    ):
-        return "agrpo"
-    if (
-        re.search(r"\brpt\b", g)
-        or "reinforcement pretrain" in g
-        or "reinforcement pre-train" in g
-    ):
-        return "rpt"
-    if (
-        re.search(r"\bcpt\b", g)
-        or "continued pretrain" in g
-        or "continued pre-train" in g
-    ):
-        return "cpt"
-    if re.search(r"\bgrpo\b", g):
-        return "grpo"
+
+    candidates: list[tuple[int, int, int, str]] = []
+    for task_type, pattern, specificity in _GOAL_METHOD_PATTERNS:
+        for m in pattern.finditer(g):
+            prefix = g[max(0, m.start() - 40) : m.start()]
+            is_provenance = 1 if _PROVENANCE_PREFIX_RE.search(prefix) else 0
+            candidates.append((is_provenance, m.start(), -specificity, task_type))
+
+    if candidates:
+        candidates.sort()
+        return candidates[0][3]
+
     if "prompt" in g and any(k in g for k in ("optimi", "variant", "conductor", "routing")):
         return "prompt"
-    if re.search(r"\bsft\b", g) or "supervised fine-tuning" in g:
-        return "sft"
-    if re.search(r"\bmlx[-_ ]lora\b", g):
-        return "mlx_lora"
-    if any(k in g for k in ("scikit-learn", "sklearn", "classifier", "randomforest", "logisticregression", "iris", "digits", "breast_cancer", "wine")):
-        return "ml"
-    if (
-        re.search(r"\bhstu\b", g)
-        or "generative recommend" in g
-        or "movielens" in g
-        or ("sequential recommend" in g and "hstu" in g)
-    ):
-        return "hstu"
     return default
 
 
@@ -263,18 +261,24 @@ async def create_mission(payload: MissionCreate, db: AsyncSession = Depends(get_
     if not mission_dict.get("target_metric"):
         mission_dict["target_metric"] = _parse_target_metric(mission_dict["goal"])
 
-    # Reconcile task_type if omitted or if "rl" was submitted as default but goal indicates another paradigm
+    # Reconcile task_type only when NOT already pinned by a named recipe.
+    # A dispatched recipe's task_type is authoritative; goal prose mentioning a
+    # warm-start parent or distilled base model must never override it
+    # (incidents 93960a4c, 2580c81c).
     submitted_type = payload.task_type
-    inferred_type = _infer_task_type_from_goal(mission_dict["goal"], default=mission_dict["task_type"])
-    if not submitted_type or submitted_type == "auto":
-        mission_dict["task_type"] = inferred_type
-    elif submitted_type == "rl" and inferred_type != "rl":
-        logger.info(
-            "Mission create: task_type 'rl' overridden to '%s' from goal text — "
-            "pass an explicit non-rl task_type, or 'auto', to silence this",
-            inferred_type,
+    if not payload.recipe:
+        inferred_type = _infer_task_type_from_goal(
+            mission_dict["goal"], default=mission_dict["task_type"]
         )
-        mission_dict["task_type"] = inferred_type
+        if not submitted_type or submitted_type == "auto":
+            mission_dict["task_type"] = inferred_type
+        elif submitted_type == "rl" and inferred_type != "rl":
+            logger.info(
+                "Mission create: task_type 'rl' overridden to '%s' from goal text — "
+                "pass an explicit non-rl task_type, or 'auto', to silence this",
+                inferred_type,
+            )
+            mission_dict["task_type"] = inferred_type
 
     _reject_incoherent_task_type(
         mission_dict.get("task_type", ""), mission_dict.get("target_metric") or {}

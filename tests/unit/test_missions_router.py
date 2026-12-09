@@ -183,6 +183,70 @@ def test_infer_task_type_from_goal():
     assert _infer_task_type_from_goal("generative recommenders HSTU fine-tuning") == "hstu"
 
 
+def test_infer_task_type_does_not_misroute_grpo_or_rpt_as_distill():
+    """Incidents 93960a4c & 2580c81c: provenance/model mentions of 'distill' must not hijack GRPO/RPT."""
+    from backend.routers.missions import _infer_task_type_from_goal
+
+    # Exact incident goals
+    assert (
+        _infer_task_type_from_goal(
+            "use_case: ensemble — Fast GRPO after distill 4f719778; beat 73/77 MR to achieve 0.961 pass_rate"
+        )
+        == "grpo"
+    )
+    assert (
+        _infer_task_type_from_goal(
+            "use_case: ensemble — Fast 1B GRPO golden-only warm-start distill 8ff3d13d_iter2; beat 73/77 MR to achieve 0.961 pass_rate"
+        )
+        == "grpo"
+    )
+    # Even when the provenance clause appears first in the sentence
+    assert _infer_task_type_from_goal("After distill 4f719778, run Fast GRPO to 96% pass_rate") == "grpo"
+    assert _infer_task_type_from_goal("Warm-start from distill 8ff3d13d and run DPO") == "dpo"
+    # Hyphenated model name containing Distill must not trigger distill
+    assert _infer_task_type_from_goal("Run RPT on DeepSeek-R1-Distill-Qwen-1.5B-4bit") == "rpt"
+    assert _infer_task_type_from_goal("Train GRPO on DeepSeek-R1-Distill-Qwen-7B") == "grpo"
+    # Genuine distill goals with provenance still route to distill
+    assert _infer_task_type_from_goal("Distill from SFT checkpoint to achieve 0.90 pass_rate") == "distill"
+
+
+@pytest.mark.asyncio
+async def test_create_mission_keeps_recipe_task_type_over_goal_keywords(tmp_path):
+    """Dispatched recipe task_type is authoritative even when goal mentions another method."""
+    from unittest.mock import AsyncMock, MagicMock, patch
+    from backend.routers.missions import create_mission
+    from backend.schemas.mission import MissionCreate
+
+    db = MagicMock()
+    db.get = AsyncMock(return_value=None)
+    db.execute = AsyncMock(return_value=MagicMock(scalars=lambda: MagicMock(first=lambda: None)))
+    db.add = MagicMock()
+    db.commit = AsyncMock()
+    db.refresh = AsyncMock()
+
+    recipe_yaml = tmp_path / "demo_grpo_v1.yaml"
+    recipe_yaml.write_text(
+        "name: demo_grpo_v1\n"
+        "task_type: grpo\n"
+        "domain: routing\n"
+        "target_metric:\n  pass_rate: 0.9\n"
+        "metric_ceiling:\n  pass_rate: 1.0\n",
+        encoding="utf-8",
+    )
+
+    payload = MissionCreate(
+        recipe="demo_grpo_v1",
+        goal="use_case: ensemble — Fast 1B GRPO warm-start distill 8ff3d13d_iter2",
+        auto_start=False,
+    )
+    with patch("backend.services.recipe_paths.find_recipe_file", return_value=recipe_yaml):
+        mission = await create_mission(payload, db=db)
+
+    assert mission.task_type == "grpo"
+    assert mission.current_plan["recipe"] == "demo_grpo_v1"
+    assert mission.current_plan["task_type"] == "grpo"
+
+
 
 # ── incoherent task_type / target_metric ─────────────────────────────────────
 
