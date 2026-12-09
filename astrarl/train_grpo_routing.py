@@ -208,122 +208,164 @@ def run_grpo_routing_train(args, hooks) -> None:
     dynamic_resamples = 0
     flat_groups_skipped = 0
     dynamic_retries = int(getattr(args, "dynamic_sample_retries", 0) or 0)
+    baseline_mode = str(getattr(args, "baseline_mode", "ema") or "ema")
+    prompts_per_step = max(1, int(getattr(args, "prompts_per_step", 1) or 1))
+    ppo_epochs = max(1, int(getattr(args, "ppo_epochs", 1) or 1))
+    kl_beta = float(getattr(args, "kl_beta", 0.0) or 0.0)
+    ref_snap = None
+    if kl_beta > 0 and hasattr(hooks, "snapshot_trainable"):
+        ref_snap = hooks.snapshot_trainable(model)
+        print(f"KL tether: kl_beta={kl_beta} (frozen warm-start LoRA snapshot)")
+    print(
+        f"GRPO baseline_mode={baseline_mode} prompts_per_step={prompts_per_step} "
+        f"ppo_epochs={ppo_epochs} kl_beta={kl_beta}"
+    )
+
+    def _frozen_ref_lp(prompt_ids, cids):
+        if ref_snap is None or not cids:
+            return None
+        current = hooks.snapshot_trainable(model)
+        hooks.install_trainable(model, ref_snap)
+        try:
+            return ref_log_prob(model, prompt_ids, cids)
+        finally:
+            hooks.install_trainable(model, current)
+            mx.clear_cache()
 
     for step in range(1, args.iters + 1):
-        case = random.choice(case_pool)
-        prompt_str = hooks.build_prompt_str(case)
+        step_groups: list[tuple] = []
+        for _prompt_i in range(prompts_per_step):
+            case = random.choice(case_pool)
+            prompt_str = hooks.build_prompt_str(case)
 
-        # ── 1–2. Platform group collect (rollout + plugin score + DAPO sample) ─
-        model.eval()
-        group, reward_ema = collect_group(
-            rollout=rollout,
-            plugin=reward_plugin,
-            case=case,
-            k=args.num_generations,
-            temperature=args.temp,
-            max_tokens=args.max_tokens,
-            reward_ema=reward_ema,
-            ema_alpha=ema_alpha,
-            dynamic_sample_retries=dynamic_retries,
-        )
-        dynamic_resamples += group.dynamic_resamples
-        if group.skipped:
-            flat_groups_skipped += 1
-            print(f"Step {step:4d} | {case['id'][:40]:<40} | SKIP (flat rewards after "
-                  f"{dynamic_retries} dynamic-sample retries)")
-            continue
-        completions = group.completions
-        rewards = group.rewards
-        advantages = group.advantages
-
-        # Symmetric pool pruning: demote cases that are impenetrable (all-zero
-        # streak) or fully mastered (all-one streak) — both produce zero gradient.
-        cid = case["id"]
-        all_zero = all(r <= 0.0 for r in rewards)
-        all_one  = all(r >= 1.0 for r in rewards)
-
-        if all_zero:
-            zero_streak[cid] = zero_streak.get(cid, 0) + 1
-            one_streak[cid]  = 0
-            if zero_streak[cid] == args.max_zero_steps:
-                focus_ids.discard(cid)
-                case_pool = hooks.build_case_pool(
-                    pool_cases, args.email_weight, args.routing_only,
-                    focus_ids=focus_ids, focus_weight=args.focus_weight,
-                )
-                print(f"  [prune-zero] {cid} demoted after {args.max_zero_steps} "
-                      f"all-zero steps (pool {len(case_pool)}, focused {len(focus_ids)})")
-        elif all_one:
-            one_streak[cid]  = one_streak.get(cid, 0) + 1
-            zero_streak[cid] = 0
-            if one_streak[cid] == args.max_one_steps:
-                focus_ids.discard(cid)
-                case_pool = hooks.build_case_pool(
-                    pool_cases, args.email_weight, args.routing_only,
-                    focus_ids=focus_ids, focus_weight=args.focus_weight,
-                )
-                print(f"  [prune-one]  {cid} demoted after {args.max_one_steps} "
-                      f"all-one steps (pool {len(case_pool)}, focused {len(focus_ids)})")
-        else:
-            zero_streak[cid] = 0
-            one_streak[cid]  = 0
-
-        # ── 3. Tokenise + compute reference log-probs (no grad) ─────────────────
-        prompt_ids = hooks.tokenize_prompt(tokenizer, prompt_str)
-        all_comp_ids = [hooks.tokenize_completion(tokenizer, c) for c in completions]
-
-        # Skip step if all completions are malformed (nothing to learn from)
-        if all(len(ids) == 0 for ids in all_comp_ids):
-            print(f"Step {step:4d} | {case['id'][:40]:<40} | SKIP (all completions malformed)")
-            continue
-
-        # Reference log-probs captured before any weight update this step.
-        # Used by PPO clip to bound policy movement.
-        model.eval()
-        old_log_probs = []
-        for cids in all_comp_ids:
-            lp = ref_log_prob(model, prompt_ids, cids) if len(cids) > 0 else 0.0
-            old_log_probs.append(lp)
-            mx.clear_cache()  # flush dead Metal buffers after each forward pass
-
-        # ── 4. Per-completion gradient accumulation ───────────────────────────
-        # Each completion is differentiated independently so MLX only holds
-        # one activation graph at a time — avoids K× memory blow-up.
-        model.train()
-        K = len(all_comp_ids)
-        accumulated_grads = None
-        total_loss_float  = 0.0
-        total_ntoks       = 0
-
-        for comp_ids, adv, old_lp in zip(all_comp_ids, advantages, old_log_probs):
-            (loss_i, ntoks_i), grads_i = loss_and_grad_fn(
-                model, prompt_ids, comp_ids, float(adv), old_lp, eps_low, eps_high,
+            # ── 1–2. Platform group collect (rollout + plugin score + DAPO sample) ─
+            model.eval()
+            group, reward_ema = collect_group(
+                rollout=rollout,
+                plugin=reward_plugin,
+                case=case,
+                k=args.num_generations,
+                temperature=args.temp,
+                max_tokens=args.max_tokens,
+                reward_ema=reward_ema,
+                ema_alpha=ema_alpha,
+                dynamic_sample_retries=dynamic_retries,
+                baseline_mode=baseline_mode,
             )
-            mx.eval(loss_i, grads_i)          # materialise + free activations
+            dynamic_resamples += group.dynamic_resamples
+            if group.skipped:
+                flat_groups_skipped += 1
+                print(f"Step {step:4d} | {case['id'][:40]:<40} | SKIP (flat rewards after "
+                      f"{dynamic_retries} dynamic-sample retries)")
+                continue
+            completions = group.completions
+            rewards = group.rewards
+            advantages = group.advantages
 
-            total_loss_float += float(loss_i) / K
-            total_ntoks      += ntoks_i
+            # Symmetric pool pruning: demote cases that are impenetrable (all-zero
+            # streak) or fully mastered (all-one streak) — both produce zero gradient.
+            cid = case["id"]
+            all_zero = all(r <= 0.0 for r in rewards)
+            all_one  = all(r >= 1.0 for r in rewards)
 
-            if accumulated_grads is None:
-                accumulated_grads = tree_map(lambda g: g / K, grads_i)
+            if all_zero:
+                zero_streak[cid] = zero_streak.get(cid, 0) + 1
+                one_streak[cid]  = 0
+                if zero_streak[cid] == args.max_zero_steps:
+                    focus_ids.discard(cid)
+                    case_pool = hooks.build_case_pool(
+                        pool_cases, args.email_weight, args.routing_only,
+                        focus_ids=focus_ids, focus_weight=args.focus_weight,
+                        exclude_dynamic_mcp=exclude_mcp,
+                    )
+                    print(f"  [prune-zero] {cid} demoted after {args.max_zero_steps} "
+                          f"all-zero steps (pool {len(case_pool)}, focused {len(focus_ids)})")
+            elif all_one:
+                one_streak[cid]  = one_streak.get(cid, 0) + 1
+                zero_streak[cid] = 0
+                if one_streak[cid] == args.max_one_steps:
+                    focus_ids.discard(cid)
+                    case_pool = hooks.build_case_pool(
+                        pool_cases, args.email_weight, args.routing_only,
+                        focus_ids=focus_ids, focus_weight=args.focus_weight,
+                        exclude_dynamic_mcp=exclude_mcp,
+                    )
+                    print(f"  [prune-one]  {cid} demoted after {args.max_one_steps} "
+                          f"all-one steps (pool {len(case_pool)}, focused {len(focus_ids)})")
             else:
-                accumulated_grads = tree_map(
-                    lambda a, g: a + g / K, accumulated_grads, grads_i
-                )
-            mx.clear_cache()  # flush dead activation buffers after each backward pass
+                zero_streak[cid] = 0
+                one_streak[cid]  = 0
 
-        # Gradient clipping — clip_grad_norm returns (clipped_grads, norm)
-        accumulated_grads, _ = optim.clip_grad_norm(
-            accumulated_grads, max_norm=args.max_grad_norm
-        )
+            prompt_ids = hooks.tokenize_prompt(tokenizer, prompt_str)
+            all_comp_ids = [hooks.tokenize_completion(tokenizer, c) for c in completions]
+            if all(len(ids) == 0 for ids in all_comp_ids):
+                print(f"Step {step:4d} | {case['id'][:40]:<40} | SKIP (all completions malformed)")
+                continue
+            step_groups.append(
+                (case, completions, rewards, advantages, prompt_ids, all_comp_ids)
+            )
 
-        # ── 5. Update LoRA weights ────────────────────────────────────────────
-        optimizer.update(model, accumulated_grads)
-        mx.eval(model.parameters(), optimizer.state)
-        mx.clear_cache()  # flush optimizer state buffers after weight update
+        if not step_groups:
+            continue
 
-        loss_float = total_loss_float
+        # ── 3–5. PPO epochs: capture old_lp once, then update so clip can engage ─
+        loss_float = 0.0
+        report_case = step_groups[0][0]
+        report_rewards = step_groups[0][2]
+        for epoch in range(ppo_epochs):
+            accumulated_grads = None
+            total_loss_float = 0.0
+            n_terms = 0
+            for case, completions, rewards, advantages, prompt_ids, all_comp_ids in step_groups:
+                model.eval()
+                if epoch == 0:
+                    old_log_probs = []
+                    frozen_lps = []
+                    for cids in all_comp_ids:
+                        lp = ref_log_prob(model, prompt_ids, cids) if len(cids) > 0 else 0.0
+                        old_log_probs.append(lp)
+                        frozen_lps.append(_frozen_ref_lp(prompt_ids, cids) if kl_beta > 0 else None)
+                        mx.clear_cache()
+                    case["_grpo_old_lps"] = old_log_probs
+                    case["_grpo_frozen_lps"] = frozen_lps
+                else:
+                    old_log_probs = case["_grpo_old_lps"]
+                    frozen_lps = case["_grpo_frozen_lps"]
+
+                model.train()
+                K = max(1, len(all_comp_ids))
+                for comp_ids, adv, old_lp, frz in zip(
+                    all_comp_ids, advantages, old_log_probs, frozen_lps,
+                ):
+                    (loss_i, ntoks_i), grads_i = loss_and_grad_fn(
+                        model, prompt_ids, comp_ids, float(adv), old_lp,
+                        eps_low, eps_high, kl_beta, frz,
+                    )
+                    mx.eval(loss_i, grads_i)
+                    total_loss_float += float(loss_i)
+                    n_terms += 1
+                    scale = 1.0 / (K * len(step_groups))
+                    if accumulated_grads is None:
+                        accumulated_grads = tree_map(lambda g: g * scale, grads_i)
+                    else:
+                        accumulated_grads = tree_map(
+                            lambda a, g: a + g * scale, accumulated_grads, grads_i
+                        )
+                    mx.clear_cache()
+
+            if accumulated_grads is None or n_terms == 0:
+                continue
+            accumulated_grads, _ = optim.clip_grad_norm(
+                accumulated_grads, max_norm=args.max_grad_norm
+            )
+            optimizer.update(model, accumulated_grads)
+            mx.eval(model.parameters(), optimizer.state)
+            mx.clear_cache()
+            loss_float = total_loss_float / max(1, n_terms)
+
         step_losses.append(loss_float)
+        case = report_case
+        rewards = report_rewards
 
         # ── Logging ───────────────────────────────────────────────────────────
         if step % args.steps_per_report == 0:

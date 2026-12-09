@@ -1672,11 +1672,13 @@ def test_resolve_hyperparams_grpo_allows_num_generations_within_bounds():
 
 
 def test_resolve_hyperparams_grpo_clamps_num_generations_above_regression_ceiling():
-    """num_generations capped at 4 specifically because K=4 regressed in grpo_v10_min
-    per ensemble_grpo_v1.yaml's own changelog — a pivot must not propose higher."""
+    """GRPO K pivot ceiling is 8 (raised from the old K=4 grpo_v10_min guard).
+    Values above 8 still clamp; 8 itself is in-bounds."""
     from backend.agent.code_generator import _resolve_hyperparams
     result = _resolve_hyperparams("ensemble_grpo_v1", {"num_generations": 8})
-    assert result["num_generations"] == 4
+    assert result["num_generations"] == 8
+    over = _resolve_hyperparams("ensemble_grpo_v1", {"num_generations": 99})
+    assert over["num_generations"] == 8
 
 
 def test_resolve_hyperparams_dpo_warm_start_adapter_overrides_recipe():
@@ -1749,7 +1751,7 @@ def test_clamp_finetune_pivot_hp_is_task_scoped():
     assert _clamp_finetune_pivot_hp("distill", {"iters": 9999, "temp": 1.0}) == {}
     # dpo/grpo levers are untouched by that pin.
     assert _clamp_finetune_pivot_hp("dpo", {"temp": 9.0}) == {"temp": 1.5}
-    assert _clamp_finetune_pivot_hp("grpo", {"num_generations": 99}) == {"num_generations": 4}
+    assert _clamp_finetune_pivot_hp("grpo", {"num_generations": 99}) == {"num_generations": 8}
 
 
 # ── grpo template ─────────────────────────────────────────────────────────────
@@ -1821,6 +1823,43 @@ def test_build_user_prompt_grpo_includes_dapo_rollout_flags(tmp_path, monkeypatc
     assert "dynamic_sample_retries=2" in prompt
     assert 'rollout_backend="openai"' in prompt
     assert 'rollout_base_url="http://127.0.0.1:8081/v1"' in prompt
+
+
+def test_build_grpo_context_forwards_no_auto_cases(tmp_path, monkeypatch):
+    """Recipe no_auto_cases: true must land on astrarl.make as no_auto_cases=True."""
+    monkeypatch.setattr("backend.config.settings.data_path", str(tmp_path))
+    monkeypatch.setattr("backend.config.settings.api_port", 8200)
+    monkeypatch.setattr("backend.config.settings.sandbox_host", None)
+
+    gen = CodeGenerator(_make_provider())
+    plan = {
+        "task_type": "grpo",
+        "recipe": "ensemble_grpo_v1",
+        "hyperparameters": {
+            "no_auto_cases": True,
+            "no_auto_focus": True,
+            "baseline_mode": "group_mean",
+            "kl_beta": 0.02,
+            "ppo_epochs": 2,
+            "prompts_per_step": 4,
+        },
+        "target_metric": {"pass_rate": 0.9},
+    }
+    ctx = gen._build_grpo_context("test-id", plan, str(tmp_path / "ckpt"))
+    script = gen._build_user_prompt("grpo", "test-id", plan, str(tmp_path / "ckpt"))
+    assert "no_auto_cases=True" in ctx["facade_dapo_kwargs"]
+    assert "no_auto_focus=True" in ctx["facade_dapo_kwargs"]
+    assert 'baseline_mode="group_mean"' in ctx["facade_dapo_kwargs"]
+    assert "kl_beta=0.02" in ctx["facade_dapo_kwargs"]
+    assert "ppo_epochs=2" in ctx["facade_dapo_kwargs"]
+    assert "prompts_per_step=4" in ctx["facade_dapo_kwargs"]
+    assert "no_auto_cases=True" in script
+
+
+def test_grpo_pivot_num_generations_allows_k8():
+    from backend.agent.code_generator import _FINETUNE_PIVOT_RANGES_BY_TASK
+
+    assert _FINETUNE_PIVOT_RANGES_BY_TASK["grpo"]["num_generations"] == (2, 8)
 
 
 def test_resolve_hyperparams_grpo_num_layers_matches_warm_start_adapter():

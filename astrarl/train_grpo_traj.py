@@ -84,23 +84,27 @@ def run_grpo_traj_train(args, hooks) -> None:
         f"temp={args.temp} reward_mode={args.reward_mode}\n"
     )
 
+    baseline_mode = str(getattr(args, "baseline_mode", "group_mean") or "group_mean")
+
     for step in range(1, args.iters + 1):
-        # ── K independent trajectories ───────────────────────────────────────
+        # ── K rollouts of the SAME task (sample once outside the K loop) ───────
         model.eval()
         trajectories = []
-        for _ in range(args.num_generations):
-            if e2e_cases:
-                case = random.choice(e2e_cases)
+        if e2e_cases:
+            case = random.choice(e2e_cases)
+            for _ in range(args.num_generations):
                 traj = hooks.rollout_e2e_stub(
                     model, tokenizer, case, args.max_turns, args.max_tokens, args.temp,
                 )
-            else:
-                scenario_idx = random.randrange(len(hooks.SCENARIOS))
+                trajectories.append(traj)
+        else:
+            scenario_idx = random.randrange(len(hooks.SCENARIOS))
+            for _ in range(args.num_generations):
                 traj = hooks.rollout_agent_gym(
                     model, tokenizer, scenario_idx, args.max_turns,
                     args.max_tokens, args.temp, args.tool_failure_prob,
                 )
-            trajectories.append(traj)
+                trajectories.append(traj)
 
         rewards = [
             reward_fn(
@@ -111,7 +115,13 @@ def run_grpo_traj_train(args, hooks) -> None:
         ]
         batch_mean = sum(rewards) / len(rewards)
         reward_ema = (1 - ema_alpha) * reward_ema + ema_alpha * batch_mean
-        advantages = compute_advantages(rewards, baseline=reward_ema)
+        if baseline_mode == "group_mean":
+            if len(set(float(r) for r in rewards)) <= 1:
+                print(f"Step {step:4d} | SKIP (flat rewards, same-task group)")
+                continue
+            advantages = compute_advantages(rewards, baseline=batch_mean)
+        else:
+            advantages = compute_advantages(rewards, baseline=reward_ema)
 
         # Reference log-probs per turn
         model.eval()

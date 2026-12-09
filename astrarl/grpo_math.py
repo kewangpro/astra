@@ -6,7 +6,7 @@ update math shared across routing GRPO / agent GRPO.
 from __future__ import annotations
 
 import math
-from typing import Any
+from typing import Any, Optional
 
 
 def compute_advantages(rewards: list[float], baseline: float = 0.0) -> list[float]:
@@ -70,10 +70,14 @@ def grpo_loss_single(
     old_log_prob: float,
     clip_epsilon_low: float,
     clip_epsilon_high: float,
+    kl_beta: float = 0.0,
+    frozen_ref_log_prob: Optional[float] = None,
 ) -> tuple[Any, int]:
     """PPO-clipped GRPO loss for one (prompt, completion, advantage) triple.
 
     DAPO-lite clip-higher: clip into [1-ε_low, 1+ε_high] (symmetric when equal).
+    Optional ``kl_beta * (log π_θ − log π_ref)`` when ``frozen_ref_log_prob`` is set
+    (warm-start LoRA snapshot), default off (``kl_beta=0``).
     """
     import mlx.core as mx
 
@@ -82,4 +86,6 @@ def grpo_loss_single(
     clipped = mx.clip(ratio, 1.0 - clip_epsilon_low, 1.0 + clip_epsilon_high)
     adv = mx.array(float(advantage))
     loss = -mx.minimum(ratio * adv, clipped * adv)
+    if kl_beta and frozen_ref_log_prob is not None:
+        loss = loss + float(kl_beta) * (new_lp - float(frozen_ref_log_prob))
     return loss, len(comp_ids)

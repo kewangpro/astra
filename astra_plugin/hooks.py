@@ -112,8 +112,22 @@ RLCD_HOOK_ATTRS: frozenset[str] = frozenset({
     "write_adapter_config",
 })
 
+GRPO_GENERIC_HOOK_ATTRS: frozenset[str] = frozenset({
+    "mlx_load",
+    "apply_lora",
+    "warm_start_lora",
+    "write_adapter_config",
+    "save_final_adapter",
+    "save_checkpoint",
+    "tokenize_prompt",
+    "tokenize_completion",
+    "make_reward_plugin",
+    "load_cases",
+})
+
 HOOK_ATTRS_BY_COMMAND: dict[str, frozenset[str]] = {
     "grpo": GRPO_HOOK_ATTRS,
+    "grpo_generic": GRPO_GENERIC_HOOK_ATTRS,
     "agrpo": AGRPO_HOOK_ATTRS,
     "agent_grpo": AGRPO_HOOK_ATTRS,
     "traj": AGRPO_HOOK_ATTRS,

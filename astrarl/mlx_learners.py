@@ -9,6 +9,7 @@ from __future__ import annotations
 ENTRYPOINTS = {
     "mlx_grpo_routing": "grpo",
     "mlx_grpo_traj": "agrpo",
+    "mlx_grpo_generic": "grpo_generic",
     "mlx_opd": "opd",
 }
 
@@ -34,4 +35,6 @@ def gym_id_for_mlx_learner(learner_id: str, *, reward_mode: str = "") -> str:
         return "agent_gym_text"
     if learner_id in ("mlx_grpo_routing", "mlx_opd"):
         return "routing_prompt"
+    if learner_id == "mlx_grpo_generic":
+        return "generic_jsonl"
     raise ValueError(learner_id)

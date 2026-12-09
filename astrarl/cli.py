@@ -42,10 +42,26 @@ def cmd_opd(args: argparse.Namespace) -> None:
     run_opd_train(_ns_from_args(args), hooks)
 
 
+def cmd_grpo_generic(args: argparse.Namespace) -> None:
+    from astrarl.train_grpo_generic import run_grpo_generic_train
+
+    plugin = load_use_case(args.use_case)
+    make = getattr(plugin, "make_hooks", None)
+    if not callable(make):
+        raise SystemExit("use-case plugin missing make_hooks")
+    try:
+        hooks = make("grpo_generic")
+    except Exception:
+        hooks = make("grpo")
+    hooks = validate_hooks("grpo_generic", hooks)
+    run_grpo_generic_train(_ns_from_args(args), hooks)
+
+
 _COMMANDS: dict[str, Callable[[argparse.Namespace], None]] = {
     "grpo": cmd_grpo,
     "agrpo": cmd_agrpo,
     "opd": cmd_opd,
+    "grpo_generic": cmd_grpo_generic,
 }
 
 

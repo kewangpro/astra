@@ -2834,16 +2834,16 @@ def recipe_metric_ceiling(env_id: str, algorithm: str = "") -> dict:
 # training stability, unlike learning_rate/num_layers/adapter path (the actually-dangerous knobs
 # from the original incident this lockout exists to prevent). Bounds keep collection cost/shape
 # sane: k_collect/num_generations too high blows up wall-clock per case; too low starves DPO/GRPO
-# of contrast. num_generations capped at 4 specifically because K=4 regressed in grpo_v10_min
-# per the product GRPO recipe changelog.
+# of contrast. GRPO/AGRPO num_generations pivot ceiling is 8 (was 4 after grpo_v10_min);
+# OPD/RLCD stay at 4.
 # distill has no sampling phase — its one safe pivot knob is `iters` (train longer/shorter).
 # Scoped per task type so a dpo recipe never picks up a distill key (or vice versa).
 _FINETUNE_PIVOT_RANGES_BY_TASK = {
     "dpo":     {"temp": (0.7, 1.5), "k_collect": (4, 16)},
-    "grpo":    {"temp": (0.7, 1.5), "num_generations": (2, 4)},
+    "grpo":    {"temp": (0.7, 1.5), "num_generations": (2, 8)},
     "agrpo":   {
         "temp": (0.7, 1.5),
-        "num_generations": (2, 4),
+        "num_generations": (2, 8),
         "iters": (20, 200),
         "max_turns": (4, 12),
     },
@@ -3081,6 +3081,8 @@ def _resolve_hyperparams(
             for _k in (
                 "clip_epsilon_low", "clip_epsilon_high", "dynamic_sample_retries",
                 "rollout_backend", "rollout_base_url", "rollout_api_key", "rollout_model",
+                "no_auto_cases", "no_auto_focus",
+                "baseline_mode", "kl_beta", "ppo_epochs", "prompts_per_step",
             ):
                 if _k in plan_hp and plan_hp[_k] is not None:
                     hp[_k] = plan_hp[_k]
@@ -3905,6 +3907,20 @@ class CodeGenerator:
             _facade_dapo.append(
                 f'dynamic_sample_retries={int(hp["dynamic_sample_retries"])},'
             )
+        # store_true CLI flags — must appear on astrarl.make so kwargs_to_argv
+        # emits --no-auto-cases / --no-auto-focus (previously silently dropped).
+        if hp.get("no_auto_cases"):
+            _facade_dapo.append("no_auto_cases=True,")
+        if hp.get("no_auto_focus"):
+            _facade_dapo.append("no_auto_focus=True,")
+        if hp.get("baseline_mode"):
+            _facade_dapo.append(f'baseline_mode="{hp["baseline_mode"]}",')
+        if hp.get("kl_beta") is not None and float(hp.get("kl_beta") or 0) > 0:
+            _facade_dapo.append(f'kl_beta={float(hp["kl_beta"])},')
+        if hp.get("ppo_epochs") is not None and int(hp.get("ppo_epochs") or 1) > 1:
+            _facade_dapo.append(f'ppo_epochs={int(hp["ppo_epochs"])},')
+        if hp.get("prompts_per_step") is not None and int(hp.get("prompts_per_step") or 1) > 1:
+            _facade_dapo.append(f'prompts_per_step={int(hp["prompts_per_step"])},')
         _rb = str(hp.get("rollout_backend") or "mlx").lower()
         if _rb and _rb != "mlx":
             _facade_dapo.append(f'rollout_backend="{_rb}",')
