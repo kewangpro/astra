@@ -16,7 +16,7 @@ This document outlines the architectural implementation roadmap for `ASTRA` in *
 | **Epoch 8: OPD, Focused RFT & Calibrated Decisions** | OPD; focused RFT lineage; RLCD; decision foundation → product `c7b78` | 87–97 | 11 | ✅ |
 | **Epoch 9: AstraGym + AstraRL** | Gym-coupled RL split; MLX facade + DAPO-lite; platform GRPO runtime extracted from product trees | 101–113 | 13 | ✅ |
 | **Epoch 10: AstraTune** | Offline LM platform sibling; LoRA I/O + SFT/DPO math; canned facades; pip-only Mini; product-neutral packs; HUD metric accuracy; flywheel event stream | 114–122, 124–125 | 11 | ✅ |
-| **Epoch 11: Complete flywheel** | AstraData + AstraEval; suite gate; FailSlice → focus_cases; Eval-owned tournament seeds; Gym suites (Phase 142) | 123, 142 | 2 | ✅ |
+| **Epoch 11: Complete flywheel** | AstraData + AstraEval; suite gate; FailSlice → focus_cases; Eval-owned tournament seeds; Gym suites (Phase 142) + docs accuracy (143) | 123, 142–143 | 3 | ✅ |
 | **Epoch 12: LoRA Champion UX** | Mini prompt infer on `/models/{id}`; LM tournament arenas (`routing` / `nlp`); operator logging | 129 | 1 | ✅ |
 | **Epoch 13: AstraPreTrain** | Continued pre-training: CPT (`mlx_cpt`, `eval_loss`, packing + best val-loss) and RPT (`mlx_rpt`, entropy-filtered prefix GRPO, `reward_rate`); recipes `cpt_smoke_v1` / `rpt_smoke_v1` / `rpt_reasoning_v1` | 130, 139 | 2 | ✅ |
 
@@ -3298,3 +3298,14 @@ Audit against RPT (arXiv:2506.08007) found MLX runtime bugs in `train_rpt.py` ma
 - [x] **Recipes** — platform Gym recipes stamp `eval_suite` / `suite_rev: 1`; `train_config.json` records final curriculum `scramble_moves` / grid size.
 - [x] **Tournament** — env → registered suite_id; champion `suite_rev` 409 scoped by `suite_id` (migratable from `rl_tournament`).
 - [x] **Docs / tests** — DESIGN / PRD / RECIPES / README / UX_SPEC / IMPLEMENT; GymSuite + specialist + tournament re-crown + curriculum scramble tests. Full suite: **1583 passed**.
+
+## Phase 143: GymSuite docs + legacy eval cleanup (2026-12-09, Epoch 11)
+
+*Problem:* Phase 142 shipped `GymSuite` gates, but docs still implied Golden/`_rollout` as the gate; stub `StressTester` / `GOLDEN_SETS` / `BenchmarkSuite` still ran for unstamped plans; suite/tournament/play duplicated player loaders; `unseeded_compare` doubled Gym eval cost.
+
+- [x] **Docs** — PRD §6 Gym verticals; DESIGN autodidactic mermaid → `GymSuite`/FailSlice; README evaluator tree; UX/RECIPES `1000+ep` vs `2000+ep`.
+- [x] **Delete StressTester** — removed `stress_tester.py` + unit tests; Specialist/`__init__` no longer import it.
+- [x] **Delete Golden Sets** — removed `GOLDEN_SETS` / `GoldenChallenge` / `BenchmarkSuite` / `_rollout`; kept `_nlp_loss_eval`, `seeded_metric_rollout`, tournament helpers; Rubik beam test retargeted to `seeded_metric_rollout`.
+- [x] **Slim SpecialistEvaluator** — checkpoint-only verdicts (`astraeval` / `no_suite` / `no_checkpoint`).
+- [x] **load_player** — shared by suite / tournament / play; dropped `unseeded_compare` diagnostics; `_run_goal_metric_eval` kept as fallback.
+- [x] **Verify** — full pytest **1574 passed**; Specialist checkpoint-only; GymSuite path unchanged.

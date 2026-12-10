@@ -133,7 +133,7 @@ astra/
 ├── backend/
 │   ├── agent/          # LeadAgent, CriticAgent, CodeGenerator, ErrorAnalyzer, CodeSafetyClassifier, ModelManager, KVCache, inference providers
 │   ├── analysis/       # SpatialAnalyzer (Grad-CAM), PolicyAuditor
-│   ├── evaluator/      # SpecialistEvaluator, BenchmarkSuite, StressTester, ManifestEvaluator
+│   ├── evaluator/      # SpecialistEvaluator (checkpoint discovery), ManifestEvaluator; Gym gates via astraeval GymSuite
 │   ├── loop/           # LoopStateMachine, PivotEngine (Orchestrator)
 │   ├── models/         # ORM models: Mission, Experiment, ModelRecord, RecipeRecord, ApprovalGate, Manifest
 │   ├── routers/        # API route handlers

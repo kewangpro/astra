@@ -51,7 +51,7 @@ flowchart LR
     D --> F
     F -- found --> R
     F -- not found --> E["No recipe: SB3 defaults / LLM plan only"]
-    R --> G["Codegen + goal eval read:<br/>hyperparameters, env_kwargs, curriculum,<br/>trainer_type, eval_lookahead, metric_ceiling"]
+    R --> G["Codegen + suite/goal eval read:<br/>hyperparameters, env_kwargs, curriculum,<br/>trainer_type, eval_suite, metric_ceiling"]
 ```
 
 **Lookup order** (`_load_recipe_for_env` in `backend/agent/code_generator.py`):
@@ -467,8 +467,9 @@ by the phase's timestep budget. Gates and budgets:
 The recipe keeps sticker shaping (the environment default), `shaping: sticker`. Its description records the A/B
 behind that choice on the fixed engine: with a 1 → 2 → 3 curriculum, sticker shaping reached `solve_rate` 0.33
 at 3 moves versus 0.06 for the cubie heuristic, and starting directly at 3 moves reached at most 0.02 with either.
-Goal eval uses the base `env_kwargs` (7 moves), policy only. The one live run of this recipe (mission `2413c410`) was
-stopped at iteration 10 with `solve_rate` 0.0, so the target has not been met by the policy.
+Stamped `eval_suite: rubiks_cube` gates via `GymSuite` at final curriculum depth from `train_config.json` (policy
+only; arena stays shared depth-10). The one live run of this recipe (mission `2413c410`) was stopped at iteration 10
+with `solve_rate` 0.0, so the target has not been met by the policy.
 
 **Autodidactic value net + beam search (`rubiks_autodidactic_v1`).** A model-free policy struggles on this
 environment, so this recipe uses `trainer_type: autodidactic_value`. It has no `hyperparameters`; the `autodidactic:`
@@ -480,9 +481,11 @@ block holds the settings:
   `loss`.
 - **Solve:** beam search over the simulator, width 256, depth 12 (`beam_width`, `beam_max_steps`), ranking states by
   predicted distance.
-- **Eval and play:** `train_config.json` records `eval_search: beam`, so goal eval, play, and the benchmark route
-  through `BeamPlayer`/`beam_solve`. The play inspector shows the value net's score for each of the 12 turns (minus the
-  predicted moves-to-solve after the turn, with a softmax for the bars); the move played comes from the beam search.
+- **Eval and play:** `train_config.json` records `eval_search: beam`. The recipe stamps `eval_suite: rubiks_cube`, so
+  mission gate is `GymSuite` (seeds `1000 + ep`, FailSlice) at final curriculum depth; play and tournament load
+  `BeamPlayer`/`beam_solve` (arena seeds `2000 + ep`, shared depth-10). The play inspector shows the value net's score
+  for each of the 12 turns (minus the predicted moves-to-solve after the turn, with a softmax for the bars); the move
+  played comes from the beam search.
 - **Models page:** the trainer writes no reward, so the registry shows the mission's `solve_rate` as the best metric.
 - **Result:** missions `2e0d8876` and `04a9e148` reached `solve_rate` 1.0 at 10 moves; a direct 100-scramble check also
   scored 1.000. This is search guided by a learned value, not a standalone policy.

@@ -501,43 +501,25 @@ async def _stream_play(
 
             env = gym.make(resolved_env_id, **env_kwargs)
 
-            # Stage-2 autodidactic value net: play by beam search over the value net.
-            _tt_file = os.path.join(ckpt_dir, "trainer_type.txt")
-            if os.path.exists(_tt_file) and open(_tt_file).read().strip() == "autodidactic_value":
-                import torch
-                from envs.rubiks_search import BeamPlayer, make_value_net
-                _net = make_value_net()
-                _net.load_state_dict(torch.load(os.path.join(ckpt_dir, "value_net.pt"), map_location="cpu"))
-                _net.eval()
-                _cfg_bw = int(cfg.get("beam_width", 256))
-                _cfg_ms = int(cfg.get("beam_max_steps", 12))
+            from backend.evaluator.benchmark import load_player
+
+            # Shared loader for beam / actor-critic / first-success SB3.
+            model, kind = load_player(ckpt_path, env=env)
+            if kind == "beam":
                 logger.info("play_ws: beam-search player for %s env=%s", log_id, resolved_env_id)
-                return BeamPlayer.from_net(_net, beam_width=_cfg_bw, max_steps=_cfg_ms), env, False, 0
-
-            # Detect actor_critic / lookahead_dqn / lookahead_ppo / lookahead_a2c
-            # PyTorch model — all share the same ActorCriticNet checkpoint shape.
-            tt_path = os.path.join(ckpt_dir, "trainer_type.txt")
-            is_actor_critic = (
-                os.path.exists(tt_path)
-                and open(tt_path).read().strip() in (
-                    "actor_critic", "lookahead_dqn", "lookahead_ppo", "lookahead_a2c",
-                )
-            ) or ckpt_path.endswith(".pth")
-            if is_actor_critic:
-                import sys
-                import torch
-                from envs.actor_critic_net import ActorCriticNet, Game2048ValueNet
-                # Inject into __main__ so torch.load can unpickle models saved
-                # from train.py (where the class was defined as __main__.ActorCriticNet)
-                sys.modules["__main__"].ActorCriticNet = ActorCriticNet
-                sys.modules["__main__"].Game2048ValueNet = Game2048ValueNet
-                model = torch.load(ckpt_path, weights_only=False)
-                model.eval()
+                return model, env, False, 0
+            if kind == "actor_critic":
                 logger.info("play_ws: loaded ActorCritic PyTorch model for %s env=%s", log_id, resolved_env_id)
-                return model, env, True, 0  # True = is_actor_critic; no lookahead
+                return model, env, True, 0
+            if kind == "sb3":
+                logger.info(
+                    "play_ws: loaded SB3 model for %s env=%s env_kwargs=%s",
+                    log_id, resolved_env_id, env_kwargs,
+                )
+                return model, env, False, int(cfg.get("eval_lookahead") or 0)
 
-            # Try the detected algorithm first; if it fails with a policy mismatch,
-            # fall back through all known algorithms so stale algo files don't hard-crash.
+            # Prefer train_config algorithm order when the shared SB3 sweep failed
+            # (stale algo label / policy mismatch).
             algorithm = _checkpoint_algorithm(ckpt_dir, cfg)
             algo_order = [algorithm] + [a for a in _SB3_ALGO_MAP if a != algorithm.upper()]
             last_exc: Optional[Exception] = None

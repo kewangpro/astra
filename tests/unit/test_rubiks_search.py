@@ -207,13 +207,13 @@ def test_non_autodidactic_train_config_has_no_beam_keys(tmp_path, monkeypatch):
     assert "eval_search" not in cfg and "beam_width" not in cfg
 
 
-def test_benchmark_routes_autodidactic_to_beam_solve_rate(tmp_path):
-    """Benchmark _rollout scores a value-net checkpoint by beam solve rate, not SB3."""
+def test_seeded_metric_rollout_routes_autodidactic_to_beam(tmp_path):
+    """GymSuite loader scores a value-net checkpoint by beam solve rate, not SB3."""
     import json
 
     import torch
 
-    from backend.evaluator.benchmark import _is_autodidactic, _rollout
+    from backend.evaluator.benchmark import _is_autodidactic, seeded_metric_rollout
     from envs.rubiks_search import make_value_net
 
     ckpt = tmp_path / "checkpoints"
@@ -227,9 +227,14 @@ def test_benchmark_routes_autodidactic_to_beam_solve_rate(tmp_path):
     path = str(ckpt / "best_model.pth")
     assert _is_autodidactic(path)
     # One-turn scrambles are always solved: the first beam expansion finds the solution.
-    rate, info = _rollout(path, "RubiksCube-v0", n_episodes=5)
-    assert rate == 1.0
-    assert info["solve_rate"] == 1.0 and info["scramble_moves"] == 1.0
+    scores = seeded_metric_rollout(
+        path,
+        "RubiksCube-v0",
+        seeds=list(range(5)),
+        primary_metric="solve_rate",
+        env_kwargs={"scramble_moves": 1},
+    )
+    assert scores == [1.0] * 5
 
 
 def test_autodidactic_checkpoint_is_not_actor_critic(tmp_path):

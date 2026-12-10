@@ -1,17 +1,15 @@
 """
-BenchmarkSuite — Step 3.4 (hardened in Phase 6.3).
+Gym player loaders, seeded suite rollouts, and tournament matching.
 
-Runs the trained model against a fixed "Golden Set" of domain challenges.
-The Golden Set is defined per domain (snake, tetris, nlp) and is immutable
-across runs to ensure comparable results.
+Authoritative mission gates live in AstraEval (``GymSuite`` / HSTU / routing).
+This module owns checkpoint → player loading shared by suite eval, arena, and play.
 """
 from __future__ import annotations
 
 import gc
 import os
 import sys
-from dataclasses import dataclass, field
-from typing import Callable, Optional
+from typing import Any, Optional
 
 from backend.logging_config import get_logger
 
@@ -35,7 +33,7 @@ def _release_gpu_memory() -> None:
 def _load_env_kwargs(checkpoint_path: str) -> dict:
     """Read env_kwargs from train_config.json next to the checkpoint.
 
-    Ensures the benchmark env matches the obs_type (and other kwargs) the
+    Ensures the eval env matches the obs_type (and other kwargs) the
     model was actually trained with — e.g. obs_type='features' for Snake.
     """
     import json
@@ -103,9 +101,8 @@ def _rubiks_tournament_eligible(checkpoint_path: str) -> bool:
     """True if this checkpoint belongs on the shared depth-10 Rubik arena.
 
     Policy models trained at scramble_moves < 10 score 0 forever on the fair
-    arena and clutter the leaderboard (96447fe0 / 25ea9793 / 8f41788f). Beam
-    value-net checkpoints are always eligible; policy checkpoints need train
-    depth >= tournament depth.
+    arena and clutter the leaderboard. Beam value-net checkpoints are always
+    eligible; policy checkpoints need train depth >= tournament depth.
     """
     if _is_autodidactic(checkpoint_path):
         return True
@@ -140,33 +137,6 @@ def _load_autodidactic_player(checkpoint_path: str):
     )
 
 
-def _rollout_autodidactic(checkpoint_path: str, n_episodes: int = 10, env_kwargs: Optional[dict] = None) -> tuple[float, dict]:
-    """Beam-search solve rate for a stage-2 value net, at the checkpoint's scramble depth.
-
-    The trainer has no reward signal, so the first element is the solve rate
-    (not a mean reward). Info carries the same value as "solve_rate".
-    """
-    import torch
-
-    if _PROJECT_ROOT not in sys.path:
-        sys.path.insert(0, _PROJECT_ROOT)
-    from envs.rubiks_search import beam_solve_rate, make_value_net
-
-    ckpt_dir = os.path.dirname(checkpoint_path)
-    cfg = _autodidactic_cfg(ckpt_dir)
-    kw = env_kwargs if env_kwargs is not None else (cfg.get("env_kwargs") or {})
-    depth = int(kw.get("scramble_moves", 7))
-    net = make_value_net()
-    net.load_state_dict(torch.load(os.path.join(ckpt_dir, "value_net.pt"), map_location="cpu"))
-    net.eval()
-    rate = beam_solve_rate(
-        net, depth, episodes=max(1, int(n_episodes)),
-        beam_width=int(cfg.get("beam_width", 256)),
-        max_steps=int(cfg.get("beam_max_steps", 12)),
-    )
-    return float(rate), {"solve_rate": float(rate), "scramble_moves": float(depth)}
-
-
 def _is_actor_critic(checkpoint_path: str) -> bool:
     """Return True if the checkpoint was saved by a custom PyTorch lookahead
     trainer (actor_critic, or one of the lookahead_dqn/ppo/a2c variants — all
@@ -180,172 +150,50 @@ def _is_actor_critic(checkpoint_path: str) -> bool:
     return checkpoint_path.endswith(".pth")
 
 
-def _rollout_actor_critic(checkpoint_path: str, env_id: str, n_episodes: int = 10, env_kwargs: Optional[dict] = None) -> tuple[float, dict]:
-    """Rollout a custom PyTorch Actor-Critic model using get_next_states()."""
-    import numpy as np
-    import torch
+def _resolve_actor_critic_path(checkpoint_path: str) -> Optional[str]:
+    pth = checkpoint_path.replace(".zip", ".pth") if checkpoint_path.endswith(".zip") else checkpoint_path
+    if not pth.endswith(".pth"):
+        pth = checkpoint_path
+    return pth if os.path.exists(pth) else None
 
+
+def load_player(checkpoint_path: str, *, env: Any = None) -> tuple[Any, str]:
+    """Load a Gym policy / search player from a checkpoint.
+
+    Returns ``(model, kind)`` where ``kind`` is ``"beam"``, ``"actor_critic"``,
+    ``"sb3"``, or ``"none"``. Pass ``env`` for SB3 ``.load(..., env=env)`` (play);
+    suite / tournament omit it.
+    """
     if _PROJECT_ROOT not in sys.path:
         sys.path.insert(0, _PROJECT_ROOT)
-
-    try:
-        import gymnasium as gym
-        if env_id == "Tetris-v0":
-            from envs.tetris_env import register as _reg
-            _reg()
-        elif env_id in ("Game2048-v0", "2048"):
-            from envs.game2048_env import register as _reg
-            _reg()
-
-        from envs.actor_critic_net import ActorCriticNet, Game2048ValueNet
-        sys.modules["__main__"].ActorCriticNet = ActorCriticNet
-        sys.modules["__main__"].Game2048ValueNet = Game2048ValueNet
-        model = torch.load(checkpoint_path, weights_only=False)
-        model.eval()
-
-        env = gym.make(env_id, **(env_kwargs or {}))
-        rewards, info_accum = [], {}
-        for _ in range(n_episodes):
-            obs, _ = env.reset()
-            ep_reward, done = 0.0, False
-            ep_info = {}
-            while not done:
-                next_states = env.unwrapped.get_next_states()
-                if next_states:
-                    with torch.no_grad():
-                        best_action, best_val = None, float("-inf")
-                        for act, st in next_states.items():
-                            val = model(torch.tensor(st, dtype=torch.float32).unsqueeze(0))
-                            if isinstance(val, tuple):
-                                val = val[1]  # critic head
-                            v = float(val.squeeze())
-                            if v > best_val:
-                                best_val, best_action = v, act
-                    action = best_action
-                else:
-                    action = 0
-                obs, r, terminated, truncated, info = env.step(action)
-                ep_reward += float(r)
-                done = terminated or truncated
-                if done:
-                    ep_info = info
-            rewards.append(ep_reward)
-            for k, v in ep_info.items():
-                try:
-                    info_accum.setdefault(k, []).append(float(v))
-                except (TypeError, ValueError):
-                    pass
-        info_summary = {
-            k: float(np.mean(vs)) if k in _RATE_METRICS else float(np.max(vs))
-            for k, vs in info_accum.items()
-        }
-        return float(np.mean(rewards)), info_summary
-    except Exception as exc:
-        logger.warning("BenchmarkSuite actor_critic rollout failed env=%s: %s", env_id, exc)
-        return 0.0, {}
-
-
-def _rollout(checkpoint_path: str, env_id: str, n_episodes: int = 10, env_kwargs: Optional[dict] = None) -> tuple[float, dict]:
-    """Load checkpoint, run n_episodes deterministically, return (mean_reward, mean_info).
-
-    Returns info values averaged across episodes. Only collects info at episode end
-    (terminated/truncated step). Detects actor_critic PyTorch models automatically.
-    """
-    if env_kwargs is None:
-        env_kwargs = _load_env_kwargs(checkpoint_path)
 
     if _is_autodidactic(checkpoint_path):
-        return _rollout_autodidactic(checkpoint_path, n_episodes, env_kwargs=env_kwargs)
+        model = _load_autodidactic_player(checkpoint_path)
+        return (model, "beam") if model is not None else (None, "none")
 
     if _is_actor_critic(checkpoint_path):
-        pth = checkpoint_path.replace(".zip", ".pth")
-        if not pth.endswith(".pth"):
-            pth = checkpoint_path
-        if os.path.exists(pth):
-            return _rollout_actor_critic(pth, env_id, n_episodes, env_kwargs=env_kwargs)
-        # fall through to SB3 if .pth not found
-
-    import numpy as np
-
-    if _PROJECT_ROOT not in sys.path:
-        sys.path.insert(0, _PROJECT_ROOT)
-
-    try:
-        from stable_baselines3 import PPO, SAC, A2C, DQN, TD3
-        import gymnasium as gym
-
-        # Try loading with each algo until one succeeds. A failed load can
-        # still allocate GPU-backed tensors before erroring, and nothing
-        # frees them between attempts by default — on a memory-constrained
-        # run (e.g. concurrent with an active training subprocess) that can
-        # stack up real GPU pressure across this loop's up-to-5 attempts.
-        # Release explicitly after each failure rather than only trusting
-        # Python's GC to get to it eventually.
-        model = None
-        for cls in (PPO, SAC, A2C, DQN, TD3):
+        pth = _resolve_actor_critic_path(checkpoint_path)
+        if pth:
+            import torch
+            from envs.actor_critic_net import ActorCriticNet, Game2048ValueNet
+            sys.modules["__main__"].ActorCriticNet = ActorCriticNet
+            sys.modules["__main__"].Game2048ValueNet = Game2048ValueNet
             try:
-                model = cls.load(checkpoint_path)
-                break
-            except Exception:
-                _release_gpu_memory()
-                continue
-        if model is None:
-            return 0.0, {}
+                model = torch.load(pth, weights_only=False)
+                model.eval()
+                return model, "actor_critic"
+            except Exception as exc:
+                logger.warning("load_player: AC load failed %s: %s", pth, exc)
 
-        from envs.register import register_for_env_id
-        register_for_env_id(env_id)
-
-        env = gym.make(env_id, **(env_kwargs or {}))
-        base_env = env.unwrapped
-        is_2048 = hasattr(base_env, "_max_tile")
-        rewards, info_accum = [], {}
-        for _ in range(n_episodes):
-            obs, _ = env.reset()
-            ep_reward, done = 0.0, False
-            ep_info = {}
-            while not done:
-                if is_2048:
-                    valid_actions = list(base_env.get_next_states().keys())
-                    if not valid_actions:
-                        break
-                    try:
-                        if hasattr(model, "q_net"):
-                            import torch
-                            with torch.no_grad():
-                                obs_t = torch.tensor(obs, dtype=torch.float32).unsqueeze(0).to(model.device)
-                                q_arr = np.atleast_1d(model.q_net(obs_t).squeeze().cpu().numpy())
-                            action = int(max(valid_actions, key=lambda a: q_arr[a]))
-                        else:
-                            pred_action, _ = model.predict(obs, deterministic=True)
-                            act_int = int(np.asarray(pred_action).flat[0])
-                            action = act_int if act_int in valid_actions else valid_actions[0]
-                    except Exception:
-                        action, _ = model.predict(obs, deterministic=True)
-                else:
-                    action, _ = model.predict(obs, deterministic=True)
-
-                obs, r, terminated, truncated, info = env.step(action)
-                ep_reward += float(r)
-                done = terminated or truncated
-                if done:
-                    ep_info = info
-            rewards.append(ep_reward)
-            for k, v in ep_info.items():
-                try:
-                    info_accum.setdefault(k, []).append(float(v))
-                except (TypeError, ValueError):
-                    pass
-        env.close()
-        # Use mean for rate metrics (task_success, pass_rate, solve_rate, …),
-        # max for peak metrics (food_eaten, lines_cleared, score).
-        info_summary = {
-            k: float(np.mean(vs)) if k in _RATE_METRICS else float(np.max(vs))
-            for k, vs in info_accum.items()
-        }
-        return float(np.mean(rewards)), info_summary
-    except Exception as exc:
-        logger.warning("BenchmarkSuite rollout failed env=%s: %s", env_id, exc)
-        return 0.0, {}
+    from stable_baselines3 import PPO, SAC, A2C, DQN, TD3
+    for cls in (PPO, DQN, SAC, A2C, TD3):
+        try:
+            model = cls.load(checkpoint_path, env=env) if env is not None else cls.load(checkpoint_path)
+            return model, "sb3"
+        except Exception:
+            _release_gpu_memory()
+            continue
+    return None, "none"
 
 
 def seeded_metric_rollout(
@@ -358,9 +206,9 @@ def seeded_metric_rollout(
 ) -> list:
     """Per-seed primary metric for AstraEval GymSuite.
 
-    Wraps the same player loaders as ``_rollout`` / tournament (SB3, actor-critic,
-    BeamPlayer) but resets with explicit seeds so suite eval stays reproducible
-    and off the tournament ``2000+ep`` population.
+    Wraps ``load_player`` (SB3, actor-critic, BeamPlayer) and resets with
+    explicit seeds so suite eval stays reproducible and off the tournament
+    ``2000+ep`` population.
     """
     import numpy as np
     import gymnasium as gym
@@ -372,36 +220,8 @@ def seeded_metric_rollout(
 
     register_for_env_id(env_id)
     kw = dict(env_kwargs or _load_env_kwargs(checkpoint_path))
-    path = checkpoint_path
-    model = None
-    is_ac = False
-
-    if _is_autodidactic(path):
-        model = _load_autodidactic_player(path)
-    elif _is_actor_critic(path):
-        pth = path.replace(".zip", ".pth") if path.endswith(".zip") else path
-        if not pth.endswith(".pth"):
-            pth = path
-        if os.path.exists(pth):
-            import torch
-            from envs.actor_critic_net import ActorCriticNet, Game2048ValueNet
-            sys.modules["__main__"].ActorCriticNet = ActorCriticNet
-            sys.modules["__main__"].Game2048ValueNet = Game2048ValueNet
-            try:
-                model = torch.load(pth, weights_only=False)
-                model.eval()
-                is_ac = True
-                path = pth
-            except Exception as exc:
-                logger.warning("seeded_metric_rollout: AC load failed %s: %s", pth, exc)
-    if model is None and not _is_autodidactic(checkpoint_path):
-        from stable_baselines3 import PPO, SAC, A2C, DQN, TD3
-        for cls in (PPO, DQN, SAC, A2C, TD3):
-            try:
-                model = cls.load(path)
-                break
-            except Exception:
-                continue
+    model, kind = load_player(checkpoint_path)
+    is_ac = kind == "actor_critic"
 
     scores: list = []
     is_rubiks = str(env_id).startswith("RubiksCube")
@@ -464,82 +284,10 @@ def seeded_metric_rollout(
     return scores
 
 
-@dataclass
-class GoldenChallenge:
-    name: str
-    domain: str
-    description: str
-    evaluate_fn: Callable[[str], dict]  # takes checkpoint_path, returns {metric: value}
-    pass_threshold: dict = field(default_factory=dict)
-
-
-# ── Built-in Golden Sets ───────────────────────────────────────────────────────
-
-def _snake_eval(checkpoint_path: str) -> dict:
-    if not os.path.exists(checkpoint_path):
-        logger.warning("BenchmarkSuite: checkpoint not found: %s", checkpoint_path)
-        return {"mean_reward": 0.0, "max_length": 0}
-    try:
-        if _PROJECT_ROOT not in sys.path:
-            sys.path.insert(0, _PROJECT_ROOT)
-        from envs.snake_env import register
-        register()
-    except Exception:
-        pass
-    logger.info("BenchmarkSuite: running Snake baseline on %s", checkpoint_path)
-    mean_reward, info = _rollout(checkpoint_path, "Snake-v0", n_episodes=10)
-    return {"mean_reward": mean_reward, "max_length": info.get("max_length", 0.0)}
-
-
-def _snake_hard_eval(checkpoint_path: str) -> dict:
-    if not os.path.exists(checkpoint_path):
-        return {"mean_reward": 0.0, "max_length": 0}
-    try:
-        if _PROJECT_ROOT not in sys.path:
-            sys.path.insert(0, _PROJECT_ROOT)
-        from envs.snake_env import register
-        register()
-    except Exception:
-        pass
-    logger.info("BenchmarkSuite: running Snake hard on %s", checkpoint_path)
-    mean_reward, info = _rollout(checkpoint_path, "Snake-v0", n_episodes=10)
-    return {"mean_reward": mean_reward, "max_length": info.get("max_length", 0.0)}
-
-
-def _tetris_eval(checkpoint_path: str) -> dict:
-    if not os.path.exists(checkpoint_path):
-        return {"mean_reward": 0.0, "lines_cleared": 0}
-    try:
-        if _PROJECT_ROOT not in sys.path:
-            sys.path.insert(0, _PROJECT_ROOT)
-        from envs.tetris_env import register
-        register()
-    except Exception:
-        pass
-    logger.info("BenchmarkSuite: running Tetris baseline on %s", checkpoint_path)
-    mean_reward, info = _rollout(checkpoint_path, "Tetris-v0", n_episodes=10)
-    return {"mean_reward": mean_reward, "lines_cleared": info.get("lines_cleared", 0.0)}
-
-
-def _tetris_hard_eval(checkpoint_path: str) -> dict:
-    if not os.path.exists(checkpoint_path):
-        return {"mean_reward": 0.0, "lines_cleared": 0}
-    try:
-        if _PROJECT_ROOT not in sys.path:
-            sys.path.insert(0, _PROJECT_ROOT)
-        from envs.tetris_env import register
-        register()
-    except Exception:
-        pass
-    logger.info("BenchmarkSuite: running Tetris hard on %s", checkpoint_path)
-    mean_reward, info = _rollout(checkpoint_path, "Tetris-v0", n_episodes=10)
-    return {"mean_reward": mean_reward, "lines_cleared": info.get("lines_cleared", 0.0)}
-
-
 def _nlp_loss_eval(checkpoint_path: str) -> dict:
     if not os.path.exists(checkpoint_path):
         return {"eval_loss": 999.0, "perplexity": 999.0}
-    logger.info("BenchmarkSuite: running NLP loss eval on %s", checkpoint_path)
+    logger.info("nlp_loss_eval: reading loss for %s", checkpoint_path)
     meta_candidates = []
     if os.path.isdir(checkpoint_path):
         meta_candidates.append(os.path.join(checkpoint_path, "checkpoint_metadata.json"))
@@ -596,111 +344,6 @@ def _nlp_loss_eval(checkpoint_path: str) -> dict:
     return {"eval_loss": 999.0, "perplexity": 999.0}
 
 
-def _nlp_perplexity_eval(checkpoint_path: str) -> dict:
-    """Stricter NLP scenario: perplexity on an out-of-domain validation set."""
-    if not os.path.exists(checkpoint_path):
-        return {"eval_loss": 999.0, "perplexity": 999.0}
-    logger.info("BenchmarkSuite: running NLP perplexity eval on %s", checkpoint_path)
-    return _nlp_loss_eval(checkpoint_path)
-
-
-GOLDEN_SETS: dict[str, list[GoldenChallenge]] = {
-    "snake": [
-        GoldenChallenge(
-            name="snake_baseline",
-            domain="snake",
-            description="Achieve mean_reward ≥ 20 on 16×12 grid",
-            evaluate_fn=_snake_eval,
-            pass_threshold={"mean_reward": 20},
-        ),
-        GoldenChallenge(
-            name="snake_hard",
-            domain="snake",
-            description="Achieve mean_reward ≥ 80 on 32×24 grid",
-            evaluate_fn=_snake_hard_eval,
-            pass_threshold={"mean_reward": 80},
-        ),
-    ],
-    "tetris": [
-        GoldenChallenge(
-            name="tetris_baseline",
-            domain="tetris",
-            description="Clear ≥ 10 lines on standard board",
-            evaluate_fn=_tetris_eval,
-            pass_threshold={"lines_cleared": 10},
-        ),
-        GoldenChallenge(
-            name="tetris_hard",
-            domain="tetris",
-            description="Clear ≥ 40 lines in speed mode",
-            evaluate_fn=_tetris_hard_eval,
-            pass_threshold={"lines_cleared": 40},
-        ),
-    ],
-    "nlp": [
-        GoldenChallenge(
-            name="nlp_loss",
-            domain="nlp",
-            description="Achieve eval_loss ≤ 1.5 on validation set",
-            evaluate_fn=_nlp_loss_eval,
-            pass_threshold={"eval_loss": 1.5},
-        ),
-        GoldenChallenge(
-            name="nlp_perplexity",
-            domain="nlp",
-            description="Achieve perplexity ≤ 20.0 on OOD validation set",
-            evaluate_fn=_nlp_perplexity_eval,
-            pass_threshold={"perplexity": 20.0},
-        ),
-    ],
-}
-
-
-class BenchmarkSuite:
-    def __init__(self, domain: str) -> None:
-        self.domain = domain
-        self.challenges = GOLDEN_SETS.get(domain, [])
-        if not self.challenges:
-            logger.warning("BenchmarkSuite: no Golden Set defined for domain '%s'", domain)
-
-    def run(self, checkpoint_path: str) -> dict:
-        """
-        Run all Golden Challenges for this domain.
-        Returns {"passed": int, "failed": int, "results": [...]}.
-        """
-        passed = 0
-        failed = 0
-        results = []
-
-        for challenge in self.challenges:
-            metrics = challenge.evaluate_fn(checkpoint_path)
-
-            # NLP metrics use lower-is-better semantics for loss/perplexity
-            def _passes(k: str, threshold: float, value: float) -> bool:
-                if k in ("eval_loss", "perplexity", "adversarial_loss", "ood_perplexity"):
-                    return value <= threshold
-                return value >= threshold
-
-            challenge_passed = all(
-                _passes(k, v, metrics.get(k, 0))
-                for k, v in challenge.pass_threshold.items()
-            )
-            status = "passed" if challenge_passed else "failed"
-            if challenge_passed:
-                passed += 1
-            else:
-                failed += 1
-            results.append({
-                "name": challenge.name,
-                "status": status,
-                "metrics": metrics,
-                "threshold": challenge.pass_threshold,
-            })
-            logger.info("BenchmarkSuite: %s → %s (%s)", challenge.name, status, metrics)
-
-        return {"passed": passed, "failed": failed, "results": results}
-
-
 _PASS_RATE_METRICS = frozenset({
     "pass_rate",
     "model_routed_pass_rate",
@@ -755,7 +398,7 @@ def lm_metric_to_score(
 
 
 def run_tournament_match(
-    checkpoint_entries: List[dict],
+    checkpoint_entries: list[dict],
     env_id: str = "Snake-v0",
     n_episodes: int = 10,
     env_kwargs: Optional[dict] = None,
@@ -822,8 +465,7 @@ def run_tournament_match(
         loaded_models = []
         for entry in checkpoint_entries:
             path = entry["path"]
-            is_ac = _is_actor_critic(path)
-            if is_ac and not path.endswith(".pth"):
+            if _is_actor_critic(path) and not path.endswith(".pth"):
                 pth_cand = path.replace(".zip", ".pth")
                 if os.path.exists(pth_cand):
                     path = pth_cand
@@ -835,35 +477,18 @@ def run_tournament_match(
                 )
                 continue
 
-            m_obj = None
-            if _is_autodidactic(path):
-                m_obj = _load_autodidactic_player(path)
-                if m_obj is None:
+            m_obj, kind = load_player(path)
+            if kind == "none":
+                if _is_autodidactic(path):
                     logger.warning("Tournament: no value_net.pt beside %s; entry skipped", path)
-            elif path.endswith(".pth"):
-                import torch
-                from envs.actor_critic_net import ActorCriticNet, Game2048ValueNet
-                sys.modules["__main__"].ActorCriticNet = ActorCriticNet
-                sys.modules["__main__"].Game2048ValueNet = Game2048ValueNet
-                try:
-                    m_obj = torch.load(path, weights_only=False)
-                    m_obj.eval()
-                except Exception as e:
-                    logger.warning("Tournament failed to load pth %s: %s", path, e)
-            else:
-                from stable_baselines3 import PPO, SAC, A2C, DQN, TD3
-                for cls in (PPO, DQN, SAC, A2C, TD3):
-                    try:
-                        m_obj = cls.load(path)
-                        break
-                    except Exception:
-                        continue
+                else:
+                    logger.warning("Tournament: failed to load checkpoint %s", path)
 
             loaded_models.append({
                 "id": entry["id"],
                 "name": entry.get("name", entry["id"]),
                 "path": path,
-                "is_ac": path.endswith(".pth"),
+                "is_ac": kind == "actor_critic",
                 "model": m_obj,
                 "env_kwargs": _tournament_env_kwargs(path, env_id, overlay),
                 "scores": [],
@@ -999,4 +624,3 @@ def run_tournament_match(
         "suite_id": suite_id,
         "suite_rev": suite_rev,
     }
-

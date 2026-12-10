@@ -4470,15 +4470,6 @@ class LoopStateMachine:
             suite = get_suite(suite_id, suite_rev)
             result = suite.run(ckpt)
             diagnostics = dict(result.diagnostics or {})
-            # One-release drift visibility: unseeded compare is diagnostics-only.
-            try:
-                unseeded = self._run_goal_metric_eval(
-                    mission_id, plan, result.primary_metric
-                )
-                if unseeded is not None:
-                    diagnostics["unseeded_compare"] = float(unseeded)
-            except Exception:
-                pass
             self._emit_fail_slice(
                 mission_id,
                 plan,

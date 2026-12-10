@@ -1,8 +1,9 @@
-"""Unit tests for SpecialistEvaluator._latest_checkpoint."""
+"""Unit tests for SpecialistEvaluator."""
 from __future__ import annotations
 
-import os
 import time
+
+import pytest
 
 from backend.evaluator.specialist import SpecialistEvaluator
 
@@ -61,9 +62,6 @@ def test_returns_only_file_when_one_checkpoint(tmp_path):
     assert result == str(ckpt)
 
 
-import pytest
-
-
 @pytest.mark.asyncio
 async def test_evaluate_with_none_env_id(tmp_path, monkeypatch):
     from backend.config import settings
@@ -75,7 +73,7 @@ async def test_evaluate_with_none_env_id(tmp_path, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_evaluate_skips_golden_when_gym_suite_stamped(tmp_path, monkeypatch):
+async def test_evaluate_astraeval_when_gym_suite_stamped(tmp_path, monkeypatch):
     from backend.config import settings
 
     monkeypatch.setattr(settings, "data_path", str(tmp_path))
@@ -92,12 +90,18 @@ async def test_evaluate_skips_golden_when_gym_suite_stamped(tmp_path, monkeypatc
     }
     res = await evaluator.evaluate("m1", plan)
     assert res["verdict"] == "astraeval"
-    assert res["benchmark"].get("skipped") is True
-    assert res["stress"].get("skipped") is True
+    assert res["checkpoint_path"].endswith("best_model.zip")
 
 
-def test_domain_for_plan_maps_arcade_envs():
-    assert SpecialistEvaluator._domain_for_plan({"env_id": "RubiksCube-v0"}, "rl") == "rubiks"
-    assert SpecialistEvaluator._domain_for_plan({"env_id": "MinAtar-Breakout-v0"}, "rl") == "minatar"
-    assert SpecialistEvaluator._domain_for_plan({"env_id": "GridPacMan-v0"}, "rl") == "pacman"
+@pytest.mark.asyncio
+async def test_evaluate_no_suite_when_unstamped(tmp_path, monkeypatch):
+    from backend.config import settings
 
+    monkeypatch.setattr(settings, "data_path", str(tmp_path))
+    mission = tmp_path / "missions" / "m2" / "checkpoints"
+    mission.mkdir(parents=True)
+    (mission / "best_model.zip").write_bytes(b"x")
+    evaluator = SpecialistEvaluator()
+    plan = {"task_type": "rl", "env_id": "Snake-v0"}
+    res = await evaluator.evaluate("m2", plan)
+    assert res["verdict"] == "no_suite"
