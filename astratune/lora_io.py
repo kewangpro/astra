@@ -6,8 +6,12 @@ I/O is not duplicated. Requires ``mlx`` / ``mlx_lm`` at call time (Mini finetune
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 from typing import Any, Mapping, Optional, Union
+
+_NUMBERED_CKPT_RE = re.compile(r"^(\d+)_adapters\.safetensors$")
+_BEST_SCORE_FILENAME = "best_score.json"
 
 
 def lora_config_dict(rank: int, dropout: float, scale: float) -> dict[str, float]:
@@ -167,3 +171,92 @@ def save_final_adapter(
         scale=scale,
     )
     return out
+
+
+def best_adapter_exists(best_dir: Union[str, Path]) -> bool:
+    """True when ``best_dir/adapters.safetensors`` already exists on disk."""
+    return (Path(best_dir) / "adapters.safetensors").is_file()
+
+
+def load_best_score(best_dir: Union[str, Path]) -> Optional[float]:
+    """Read persisted numeric best score from ``best_dir/best_score.json``, if present."""
+    p = Path(best_dir) / _BEST_SCORE_FILENAME
+    if not p.is_file():
+        return None
+    try:
+        data = json.loads(p.read_text(encoding="utf-8"))
+        val = data.get("score") if isinstance(data, dict) else None
+        return float(val) if isinstance(val, (int, float)) else None
+    except Exception:
+        return None
+
+
+def save_best_score(best_dir: Union[str, Path], score: Optional[float]) -> None:
+    """Persist ``score`` next to ``best_dir/adapters.safetensors`` for restart guards."""
+    if score is None:
+        return
+    try:
+        d = Path(best_dir)
+        d.mkdir(parents=True, exist_ok=True)
+        (d / _BEST_SCORE_FILENAME).write_text(
+            json.dumps({"score": float(score)}, indent=2),
+            encoding="utf-8",
+        )
+    except OSError:
+        pass
+
+
+def should_seed_best_at_baseline(
+    best_dir: Union[str, Path],
+    baseline_score: Optional[float],
+    *,
+    lower_is_better: bool = False,
+) -> tuple[bool, Optional[float]]:
+    """Decide whether step-0 baseline should write ``best/`` and what best score to track.
+
+    - Fresh run (no ``best/adapters.safetensors``): returns ``(True, baseline_score)``.
+    - Restart into an existing ``save_dir`` where ``best/adapters.safetensors``
+      already exists:
+        * If ``best/best_score.json`` exists and ``baseline_score`` strictly
+          beats it, returns ``(True, baseline_score)``; else returns
+          ``(False, prior_best)`` so a cold/bad restart never overwrites ``best/``.
+        * If ``best/best_score.json`` is missing (legacy run), returns
+          ``(False, baseline_score)`` so existing ``best/`` is preserved until
+          an eval step strictly improves over baseline.
+    """
+    if not best_adapter_exists(best_dir):
+        return True, baseline_score
+    prior = load_best_score(best_dir)
+    if prior is not None:
+        if baseline_score is not None:
+            beats = (
+                float(baseline_score) < prior
+                if lower_is_better
+                else float(baseline_score) > prior
+            )
+            if beats:
+                return True, float(baseline_score)
+        return False, prior
+    return False, baseline_score
+
+
+def next_checkpoint_step_offset(save_dir: Union[str, Path]) -> int:
+    """Highest existing numbered ``NNNNN_adapters.safetensors`` step in ``save_dir``, or 0.
+
+    Resumed runs add this offset when calling ``save_checkpoint`` so they write
+    ``0000060`` / ``0000080`` instead of overwriting prior ``0000020`` / ``0000040``.
+    """
+    d = Path(save_dir)
+    if not d.is_dir():
+        return 0
+    highest = 0
+    try:
+        for entry in d.iterdir():
+            if not entry.is_file():
+                continue
+            m = _NUMBERED_CKPT_RE.match(entry.name)
+            if m:
+                highest = max(highest, int(m.group(1)))
+    except OSError:
+        return 0
+    return highest

@@ -572,12 +572,18 @@ def run_rpt_train(
         print(f"{tag} reward_rate={hits}/{total}", flush=True)
         return rate
 
-    # Step-0 baseline eval: seed best/ so a regression never overwrites the warm-start.
-    best_rate = _eval("Baseline")
+    from astratune.lora_io import save_best_score, should_seed_best_at_baseline
+
+    # Step-0 baseline eval: seed best/ on fresh runs; never clobber an existing best/ on restart.
+    base_rate = _eval("Baseline")
+    seed_best, seeded_rate = should_seed_best_at_baseline(best_dir, float(base_rate))
+    best_rate = float(seeded_rate if seeded_rate is not None else base_rate)
     best_step = 0
-    _save_adapter_bundle(
-        model, best_dir, args, iteration=0, best_reward_rate=best_rate,
-    )
+    if seed_best:
+        _save_adapter_bundle(
+            model, best_dir, args, iteration=0, best_reward_rate=best_rate,
+        )
+        save_best_score(best_dir, best_rate)
 
     updated_steps = 0
     skipped_steps = 0
@@ -669,6 +675,7 @@ def run_rpt_train(
                 _save_adapter_bundle(
                     model, best_dir, args, iteration=step, best_reward_rate=best_rate,
                 )
+                save_best_score(best_dir, best_rate)
 
     final_rate = _eval("Final")
     if final_rate > best_rate:
@@ -677,6 +684,7 @@ def run_rpt_train(
         _save_adapter_bundle(
             model, best_dir, args, iteration=iters, best_reward_rate=best_rate,
         )
+        save_best_score(best_dir, best_rate)
 
     # Always write final weights to save_dir root (never clobbering best/).
     _save_adapter_bundle(

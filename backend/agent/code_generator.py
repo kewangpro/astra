@@ -3066,7 +3066,11 @@ def _sft_resume_adapter_kwarg(adapter_path: str) -> str:
 
 
 def _resolve_hyperparams(
-    env_id: str, plan_hp: dict, algorithm: str = "", warm_start_adapter: Optional[str] = None,
+    env_id: str,
+    plan_hp: dict,
+    algorithm: str = "",
+    warm_start_adapter: Optional[str] = None,
+    resume_iters: Optional[int] = None,
 ) -> dict:
     """Apply recipe hyperparameters as defaults for keys the LLM plan did not set."""
     recipe = _load_recipe_for_env(env_id, algorithm)
@@ -3156,6 +3160,9 @@ def _resolve_hyperparams(
             # rule with the value it depends on.
             hp["no_adapter"] = False
             hp["no_warmstart"] = False
+        if resume_iters is not None and int(resume_iters) > 0:
+            # System-computed remaining iters from resume_cursor (never LLM-invented).
+            hp["iters"] = int(resume_iters)
         return hp
     matching_hp = _recipe_hyperparameters_for(env_id, algorithm)
     recipe_hp = matching_hp if matching_hp is not None else {}
@@ -3738,10 +3745,12 @@ class CodeGenerator:
         warm_start_adapter: Optional[str] = None,
     ) -> dict:
         """Hyperparams for _DPO_REMOTE_WRAPPER."""
+        from backend.loop.resume_cursor import resume_iters_from_plan
         recipe_key = plan.get("recipe") or "dpo"
         hp = _resolve_hyperparams(
             recipe_key, plan.get("hyperparameters", {}),
             warm_start_adapter=warm_start_adapter,
+            resume_iters=resume_iters_from_plan(plan),
         )
         if warm_start_adapter:
             hp["adapter"] = warm_start_adapter
@@ -3789,10 +3798,12 @@ class CodeGenerator:
         current_iteration: int = 0,
         warm_start_adapter: Optional[str] = None,
     ) -> dict:
+        from backend.loop.resume_cursor import resume_iters_from_plan
         recipe_key = plan.get("recipe") or "distill"
         hp = _resolve_hyperparams(
             recipe_key, plan.get("hyperparameters", {}),
             warm_start_adapter=warm_start_adapter,
+            resume_iters=resume_iters_from_plan(plan),
         )
         if warm_start_adapter:
             hp["adapter"] = warm_start_adapter
@@ -3841,10 +3852,12 @@ class CodeGenerator:
         current_iteration: int = 0,
         warm_start_adapter: Optional[str] = None,
     ) -> dict:
+        from backend.loop.resume_cursor import resume_iters_from_plan
         recipe_key = plan.get("recipe") or "rft"
         hp = _resolve_hyperparams(
             recipe_key, plan.get("hyperparameters", {}),
             warm_start_adapter=warm_start_adapter,
+            resume_iters=resume_iters_from_plan(plan),
         )
         if warm_start_adapter:
             hp["adapter"] = warm_start_adapter
@@ -3898,10 +3911,12 @@ class CodeGenerator:
         current_iteration: int = 0,
         warm_start_adapter: Optional[str] = None,
     ) -> dict:
+        from backend.loop.resume_cursor import resume_iters_from_plan
         recipe_key = plan.get("recipe") or "opd"
         hp = _resolve_hyperparams(
             recipe_key, plan.get("hyperparameters", {}),
             warm_start_adapter=warm_start_adapter,
+            resume_iters=resume_iters_from_plan(plan),
         )
         if warm_start_adapter:
             hp["adapter"] = warm_start_adapter
@@ -3958,10 +3973,12 @@ class CodeGenerator:
         warm_start_adapter: Optional[str] = None,
     ) -> dict:
         """Hyperparams + optional DAPO/rollout kwargs for _GRPO_REMOTE_WRAPPER."""
+        from backend.loop.resume_cursor import resume_iters_from_plan
         recipe_key = plan.get("recipe") or "grpo"
         hp = _resolve_hyperparams(
             recipe_key, plan.get("hyperparameters", {}),
             warm_start_adapter=warm_start_adapter,
+            resume_iters=resume_iters_from_plan(plan),
         )
         if warm_start_adapter:
             hp["adapter"] = warm_start_adapter
@@ -4099,10 +4116,12 @@ class CodeGenerator:
         warm_start_adapter: Optional[str] = None,
     ) -> dict:
         """Hyperparams for _AGRPO_REMOTE_WRAPPER / _AGRPO_TEMPLATE."""
+        from backend.loop.resume_cursor import resume_iters_from_plan
         recipe_key = plan.get("recipe") or "agrpo"
         hp = _resolve_hyperparams(
             recipe_key, plan.get("hyperparameters", {}),
             warm_start_adapter=warm_start_adapter,
+            resume_iters=resume_iters_from_plan(plan),
         )
         if warm_start_adapter:
             hp["adapter"] = warm_start_adapter
@@ -4177,10 +4196,12 @@ class CodeGenerator:
         current_iteration: int = 0,
         warm_start_adapter: Optional[str] = None,
     ) -> dict:
+        from backend.loop.resume_cursor import resume_iters_from_plan
         recipe_key = plan.get("recipe") or "sft"
         hp = _resolve_hyperparams(
             recipe_key, plan.get("hyperparameters", {}),
             warm_start_adapter=warm_start_adapter,
+            resume_iters=resume_iters_from_plan(plan),
         )
         api_url = f"http://127.0.0.1:{settings.api_port}"
         base = {
@@ -4240,11 +4261,13 @@ class CodeGenerator:
         current_iteration: int = 0,
         warm_start_adapter: Optional[str] = None,
     ) -> dict:
+        from backend.loop.resume_cursor import resume_iters_from_plan
         recipe_key = plan.get("recipe") or "cpt"
         recipe_doc = _load_recipe_for_env(recipe_key, "")
         hp = _resolve_hyperparams(
             recipe_key, plan.get("hyperparameters", {}),
             warm_start_adapter=warm_start_adapter,
+            resume_iters=resume_iters_from_plan(plan),
         )
         raw_model = str(hp.get("base_model", ""))
         base_model = raw_model if "/" in raw_model else "mlx-community/gemma-3-1b-it-4bit"
@@ -4317,11 +4340,13 @@ class CodeGenerator:
         current_iteration: int = 0,
         warm_start_adapter: Optional[str] = None,
     ) -> dict:
+        from backend.loop.resume_cursor import resume_iters_from_plan
         recipe_key = plan.get("recipe") or "rpt"
         recipe_doc = _load_recipe_for_env(recipe_key, "")
         hp = _resolve_hyperparams(
             recipe_key, plan.get("hyperparameters", {}),
             warm_start_adapter=warm_start_adapter,
+            resume_iters=resume_iters_from_plan(plan),
         )
         raw_model = str(hp.get("base_model", ""))
         base_model = raw_model if "/" in raw_model else "mlx-community/gemma-3-1b-it-4bit"
@@ -4421,10 +4446,12 @@ class CodeGenerator:
         current_iteration: int = 0,
         warm_start_adapter: Optional[str] = None,
     ) -> dict:
+        from backend.loop.resume_cursor import resume_iters_from_plan
         recipe_key = plan.get("recipe") or "star"
         hp = _resolve_hyperparams(
             recipe_key, plan.get("hyperparameters", {}),
             warm_start_adapter=warm_start_adapter,
+            resume_iters=resume_iters_from_plan(plan),
         )
         api_url = f"http://127.0.0.1:{settings.api_port}"
         base = {
@@ -4490,12 +4517,14 @@ class CodeGenerator:
         warm_start_adapter: Optional[str] = None,
     ) -> str:
         effective_task_type = plan.get("active_task_type", "sft") if task_type == "post-training" else task_type
+        from backend.loop.resume_cursor import resume_iters_from_plan
         recipe_key = plan.get("recipe") or (plan.get("env_id", "") if effective_task_type == "rl" else effective_task_type)
         _raw_algo = plan.get("algorithm", "PPO" if effective_task_type == "rl" else "")
         _plan_algo = canonicalize_algorithm(_raw_algo) or _raw_algo
         hp = _resolve_hyperparams(
             recipe_key, plan.get("hyperparameters", {}), algorithm=_plan_algo,
             warm_start_adapter=warm_start_adapter,
+            resume_iters=resume_iters_from_plan(plan),
         )
         api_url = f"http://127.0.0.1:{settings.api_port}"
         base = {

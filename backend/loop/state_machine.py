@@ -723,11 +723,17 @@ class LoopStateMachine:
                     # ensemble_qu_grpo_v1 sat in "planning" with PPO-style
                     # lr=0.001 / p0_lora_* while YAML had mlx_grpo_generic + lr=1e-6.
                     # Excludes "post-training" so stage loading below is not shadowed,
-                    # and iter 0 only so later retries/resumes never clobber resume_*
-                    # or pivoted HPs.
+                    # and skips resetting HPs when a resume cursor is already active
+                    # on iter 0 so restarts never clobber resume_* / PATCHed HPs.
                     plan = dict(mission.current_plan)
                     plan["task_type"] = mission.task_type
-                    plan = self._apply_finetune_recipe_plan(plan)
+                    _has_resume = bool(
+                        plan.get("resume_step") is not None
+                        or plan.get("resume_adapter")
+                        or plan.get("resume_checkpoint_file")
+                    )
+                    if not _has_resume:
+                        plan = self._apply_finetune_recipe_plan(plan)
                     await emit_status(
                         mission_id, "Using recipe-authoritative finetune plan",
                         event_type="info",
@@ -960,16 +966,16 @@ class LoopStateMachine:
                 else:
                     await emit_status(mission_id, "Generating training script…", event_type="info")
                     _last_checkpoint_path = _last_checkpoint_path or await self._load_last_checkpoint_path(mission_id)
-                    # Same-stage resume: prefer mid-run resume_adapter over the
-                    # metric-beat tip (which may still be the prior stage / DPO).
+                    # Same-stage resume: prefer mid-run resume_checkpoint_file /
+                    # resume_adapter over the metric-beat tip (zero-copy over SSH).
                     _warm = select_warm_start_adapter(plan, _last_checkpoint_path)
                     _new_iters = apply_resume_iters_to_plan(plan) if plan else None
                     if _new_iters is not None:
                         await self._save_plan(mission_id, plan)
                         logger.info(
                             "LoopStateMachine: resume_step shortens iters to %s for mission=%s "
-                            "(resume_adapter=%s)",
-                            _new_iters, mission_id, (plan or {}).get("resume_adapter"),
+                            "(warm_start=%s)",
+                            _new_iters, mission_id, _warm,
                         )
                     script_path = await self._codegen.generate_training_script(
                         mission_id, plan, current_iteration, warm_start_adapter=_warm,
@@ -1137,11 +1143,14 @@ class LoopStateMachine:
                 self._model_manager.after_sandbox_exit()
                 error_count = 0
                 await emit_status(mission_id, "Training complete", event_type="success")
-                # Finished this sandbox run: keep resume_adapter (latest weights)
-                # but drop step/total so a later pivot does not inherit shortened iters.
+                # Finished this sandbox run: keep resume_adapter (latest tip) but
+                # drop step/total/mid-save pointer so a later pivot does not
+                # inherit shortened iters or warm-start from a numbered mid-save instead of best/.
                 if plan is not None:
                     plan.pop("resume_step", None)
+                    plan.pop("resume_ckpt_step", None)
                     plan.pop("resume_total_iters", None)
+                    plan.pop("resume_checkpoint_file", None)
                     # Restore recipe iters if we had shortened them for resume.
                     _stages = plan.get("stages") or []
                     _idx = plan.get("stage_index", 0)

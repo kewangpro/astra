@@ -10,7 +10,13 @@ import mlx.optimizers as optim
 import yaml
 from mlx.utils import tree_flatten, tree_map
 from astratune.dpo_math import dpo_loss
-from astratune.lora_io import apply_lora, warm_start_lora
+from astratune.lora_io import (
+    apply_lora,
+    best_adapter_exists,
+    next_checkpoint_step_offset,
+    save_best_score,
+    warm_start_lora,
+)
 
 def run_dpo_train(args, hooks) -> None:
     # Apply prompt template before loading so ROUTING_SYSTEM_TEMPLATE is correct.
@@ -29,7 +35,8 @@ def run_dpo_train(args, hooks) -> None:
     adapter_path = Path(args.adapter)
     if not adapter_path.exists():
         raise FileNotFoundError(f"Adapter not found: {adapter_path}")
-    cfg_file = adapter_path / "adapter_config.json"
+    cfg_dir = adapter_path.parent if adapter_path.is_file() else adapter_path
+    cfg_file = cfg_dir / "adapter_config.json"
     if cfg_file.exists():
         try:
             with open(cfg_file) as f:
@@ -161,6 +168,7 @@ def run_dpo_train(args, hooks) -> None:
     # ── Training setup ─────────────────────────────────────────────────────────
     save_dir = Path(args.save_dir)
     save_dir.mkdir(parents=True, exist_ok=True)
+    step_offset = next_checkpoint_step_offset(save_dir)
     hooks.write_adapter_config(save_dir, args)
 
     optimizer        = optim.Adam(learning_rate=args.learning_rate)
@@ -253,13 +261,14 @@ def run_dpo_train(args, hooks) -> None:
                     best_pass_rate = pass_rate
                     best_path = save_dir / "best"
                     hooks.save_final_adapter(model, best_path, args)
+                    save_best_score(best_path, best_pass_rate)
                     print(f"New best: {pass_rate:.1%} → saved to {best_path}")
                 print()
                 model.train()
 
         avg_epoch_loss = epoch_loss / len(tokenised)
         print(f"\n=== Epoch {epoch}/{args.epochs} done  avg_loss={avg_epoch_loss:.4f} ===\n")
-        hooks.save_checkpoint(model, save_dir, global_step)
+        hooks.save_checkpoint(model, save_dir, step_offset + global_step)
 
     # ── Final save and eval ────────────────────────────────────────────────────
     hooks.save_final_adapter(model, save_dir, args)
@@ -280,10 +289,11 @@ def run_dpo_train(args, hooks) -> None:
         n_ho_pass = round(held_out_pass_rate * len(held_out_cases))
         print(f"Held-out pass rate: {held_out_pass_rate:.1%} ({n_ho_pass}/{len(held_out_cases)})")
 
-    if pass_rate >= best_pass_rate or not (save_dir / "best").exists():
+    if pass_rate >= best_pass_rate or not best_adapter_exists(save_dir / "best"):
         best_pass_rate = pass_rate
         best_path = save_dir / "best"
         hooks.save_final_adapter(model, best_path, args)
+        save_best_score(best_path, best_pass_rate)
         print(f"Best adapter ensured at {best_path}")
 
     from datetime import datetime, timezone

@@ -8,7 +8,13 @@ import mlx.nn as nn
 import mlx.optimizers as optim
 from mlx.utils import tree_flatten, tree_map
 from astrarl.grpo_math import compute_advantages, grpo_loss_single, ref_log_prob
-from astratune.lora_io import apply_lora, warm_start_lora
+from astratune.lora_io import (
+    apply_lora,
+    next_checkpoint_step_offset,
+    save_best_score,
+    should_seed_best_at_baseline,
+    warm_start_lora,
+)
 
 def run_grpo_traj_train(args, hooks) -> None:
     print(f"Loading model: {args.model}")
@@ -75,9 +81,15 @@ def run_grpo_traj_train(args, hooks) -> None:
         "Note: agent GRPO pass rate is AgentGym task_success "
         "(≠ product routing hermetic suite)."
     )
-    best_pass_rate = base_rate
     best_path = save_dir / "best"
-    hooks.save_final_adapter(model, best_path, args)
+    step_offset = next_checkpoint_step_offset(save_dir)
+    seed_best, seeded_rate = should_seed_best_at_baseline(best_path, float(base_rate))
+    best_pass_rate = float(seeded_rate if seeded_rate is not None else base_rate)
+    if seed_best:
+        hooks.save_final_adapter(model, best_path, args)
+        save_best_score(best_path, best_pass_rate)
+    else:
+        print(f"Preserving existing best adapter at {best_path} (best_pass_rate={best_pass_rate:.1%})")
 
     print(
         f"Starting Agent GRPO: iters={args.iters} K={args.num_generations} "
@@ -236,10 +248,11 @@ def run_grpo_traj_train(args, hooks) -> None:
             if pass_rate > best_pass_rate:
                 best_pass_rate = pass_rate
                 hooks.save_final_adapter(model, save_dir / "best", args)
+                save_best_score(save_dir / "best", best_pass_rate)
                 print(f"  New best → {save_dir / 'best'}")
 
         if step % args.save_every == 0:
-            hooks.save_checkpoint(model, save_dir, step)
+            hooks.save_checkpoint(model, save_dir, step_offset + step)
 
     hooks.save_final_adapter(model, save_dir, args)
     print(f"\nDone. Best pass rate: {best_pass_rate:.1%}")

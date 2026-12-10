@@ -139,8 +139,16 @@ def run_grpo_routing_train(args, hooks) -> None:
     optimizer = optim.Adam(learning_rate=args.learning_rate)
     loss_and_grad_fn = nn.value_and_grad(model, grpo_loss_single)
 
+    from astratune.lora_io import (
+        best_adapter_exists,
+        next_checkpoint_step_offset,
+        save_best_score,
+        should_seed_best_at_baseline,
+    )
+
     save_dir = Path(args.save_dir)
     save_dir.mkdir(parents=True, exist_ok=True)
+    step_offset = next_checkpoint_step_offset(save_dir)
     hooks.write_adapter_config(save_dir, args)  # checkpoints are servable even if the run dies mid-training
 
     best_pass_rate = 0.0
@@ -159,9 +167,14 @@ def run_grpo_routing_train(args, hooks) -> None:
     n_routing = len(routing_cases)
     n_pass    = round(base_pass_rate * n_routing)
     print(f"Baseline pass rate: {base_pass_rate:.1%} ({n_pass}/{n_routing})")
-    # Seed best/ from baseline so regressions cannot overwrite a warm-start.
-    best_pass_rate = float(base_pass_rate)
-    hooks.save_final_adapter(model, save_dir / "best", args)
+    # Seed best/ from baseline on fresh runs; never clobber an existing best/ on restart.
+    seed_best, seeded_score = should_seed_best_at_baseline(save_dir / "best", float(base_pass_rate))
+    best_pass_rate = float(seeded_score if seeded_score is not None else base_pass_rate)
+    if seed_best:
+        hooks.save_final_adapter(model, save_dir / "best", args)
+        save_best_score(save_dir / "best", best_pass_rate)
+    else:
+        print(f"Preserving existing best adapter at {save_dir / 'best'} (best_pass_rate={best_pass_rate:.1%})")
     print(
         "Note: trainer pass rate is routing-oracle on this pool "
         "(≠ live hermetic suite / docs promotion bars)."
@@ -420,13 +433,14 @@ def run_grpo_routing_train(args, hooks) -> None:
                 best_pass_rate = pass_rate
                 best_path = save_dir / "best"
                 hooks.save_final_adapter(model, best_path, args)
+                save_best_score(best_path, best_pass_rate)
                 print(f"New best: {pass_rate:.1%} → saved to {best_path}")
             print()
             model.train()
 
         # ── Checkpoint ────────────────────────────────────────────────────────
         if step % args.save_every == 0:
-            hooks.save_checkpoint(model, save_dir, step)
+            hooks.save_checkpoint(model, save_dir, step_offset + step)
 
     # ── Final save and eval ───────────────────────────────────────────────────
     hooks.save_final_adapter(model, save_dir, args)
@@ -449,10 +463,11 @@ def run_grpo_routing_train(args, hooks) -> None:
         print(f"Held-out pass rate: {held_out_pass_rate:.1%} ({n_ho_pass}/{len(held_out_cases)})")
     # End-only SPE (e.g. smoke steps_per_eval=999) never hits mid-train eval, so
     # best/ would otherwise be missing and Astra's checkpoints/best/ manifest fails.
-    if pass_rate >= best_pass_rate or not (save_dir / "best").exists():
+    if pass_rate >= best_pass_rate or not best_adapter_exists(save_dir / "best"):
         best_pass_rate = pass_rate
         best_path = save_dir / "best"
         hooks.save_final_adapter(model, best_path, args)
+        save_best_score(best_path, best_pass_rate)
         print(f"Best adapter ensured at {best_path}")
     print(f"Best pass rate during training: {best_pass_rate:.1%}")
     print(f"Dynamic resamples: {dynamic_resamples} | flat groups skipped: {flat_groups_skipped}")

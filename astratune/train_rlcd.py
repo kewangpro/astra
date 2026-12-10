@@ -12,7 +12,13 @@ from astratune.rlcd_math import (
     fit_prompt, leave_one_out_advantages, pathwise_option_loss, proper_score,
     readout_logit_grads, score_function_loss, softmax, standard_brier,
 )
-from astratune.lora_io import apply_lora, trainable_param_counts, warm_start_lora
+from astratune.lora_io import (
+    apply_lora,
+    save_best_score,
+    should_seed_best_at_baseline,
+    trainable_param_counts,
+    warm_start_lora,
+)
 
 def run_rlcd_train(args, hooks) -> None:
     # conductor_min is only needed if something still imports routing_prompt;
@@ -33,7 +39,9 @@ def run_rlcd_train(args, hooks) -> None:
         adapter_path = Path(args.adapter)
         if not adapter_path.exists():
             raise FileNotFoundError(f"Adapter not found: {adapter_path}")
-        hooks.apply_adapter_config(args, adapter_path)
+        hooks.apply_adapter_config(
+            args, adapter_path.parent if adapter_path.is_file() else adapter_path
+        )
 
     apply_lora(
         model,
@@ -119,9 +127,16 @@ def run_rlcd_train(args, hooks) -> None:
         model, tokenizer, eval_cases, args, "baseline",
     )
     print(f"Baseline readout accuracy {base_acc:.1%}, Brier {base_brier:.4f}")
-    # Seed best/ from baseline Brier so regressions cannot overwrite warm-start.
-    best["brier"] = float(base_brier)
-    hooks.save_final_adapter(model, save_dir / "best", args)
+    # Seed best/ from baseline Brier on fresh runs; never clobber an existing best/ on restart.
+    seed_best, seeded_brier = should_seed_best_at_baseline(
+        save_dir / "best", float(base_brier), lower_is_better=True
+    )
+    best["brier"] = float(seeded_brier if seeded_brier is not None else base_brier)
+    if seed_best:
+        hooks.save_final_adapter(model, save_dir / "best", args)
+        save_best_score(save_dir / "best", best["brier"])
+    else:
+        print(f"Preserving existing best adapter at {save_dir / 'best'} (best_brier={best['brier']:.4f})")
 
     stages = [1, 2] if args.stage == "both" else [int(args.stage)]
     ref_snap = None
@@ -141,6 +156,7 @@ def run_rlcd_train(args, hooks) -> None:
     model.eval()
     hooks.report_eval(model, tokenizer, eval_cases, args, "final")
     if best["brier"] < float("inf"):
+        save_best_score(save_dir / "best", best["brier"])
         print(f"Best Brier during training: {best['brier']:.4f}")
     print("Done.")
 

@@ -43,7 +43,11 @@ def run_grpo_generic_train(args, hooks) -> dict[str, Any]:
     from mlx.utils import tree_map
 
     from astratune.lora_io import (
+        best_adapter_exists,
         install_trainable as _default_install_trainable,
+        next_checkpoint_step_offset,
+        save_best_score,
+        should_seed_best_at_baseline,
         snapshot_trainable as _default_snapshot_trainable,
     )
 
@@ -100,18 +104,23 @@ def run_grpo_generic_train(args, hooks) -> dict[str, Any]:
     save_dir = Path(args.save_dir)
     save_dir.mkdir(parents=True, exist_ok=True)
     best_dir = save_dir / "best"
+    step_offset = next_checkpoint_step_offset(save_dir)
     if hasattr(hooks, "write_adapter_config"):
         hooks.write_adapter_config(save_dir, args)
 
-    # Seed best/ at baseline so checkpoints/best/ always exists and regressions never clobber it.
-    best_score: float | None = None
+    # Seed best/ at baseline on fresh runs; never clobber an existing best/ on restart.
+    base_score_val: float | None = None
     if hasattr(hooks, "maybe_eval"):
         model.eval()
         base_score = hooks.maybe_eval(model, tokenizer, args, 0)
         if isinstance(base_score, (int, float)):
-            best_score = float(base_score)
-    if hasattr(hooks, "save_final_adapter"):
+            base_score_val = float(base_score)
+    seed_best, best_score = should_seed_best_at_baseline(best_dir, base_score_val)
+    if seed_best and hasattr(hooks, "save_final_adapter"):
         hooks.save_final_adapter(model, best_dir, args)
+        save_best_score(best_dir, best_score)
+    elif not seed_best:
+        print(f"Preserving existing best adapter at {best_dir} (best_score={best_score})")
 
     print(
         f"Generic GRPO: n={len(cases)} baseline={baseline_mode} "
@@ -232,12 +241,13 @@ def run_grpo_generic_train(args, hooks) -> dict[str, Any]:
                 best_score = float(score)
                 if hasattr(hooks, "save_final_adapter"):
                     hooks.save_final_adapter(model, best_dir, args)
+                    save_best_score(best_dir, best_score)
         if step % max(1, int(getattr(args, "save_every", 25))) == 0 and hasattr(hooks, "save_checkpoint"):
-            hooks.save_checkpoint(model, save_dir, step)
+            hooks.save_checkpoint(model, save_dir, step_offset + step)
 
     if hasattr(hooks, "save_final_adapter"):
         hooks.save_final_adapter(model, save_dir, args)
-        if best_score is None:
+        if best_score is None and (updated_steps > 0 or not best_adapter_exists(best_dir)):
             hooks.save_final_adapter(model, best_dir, args)
     print(f"Generic GRPO done in {(time.time() - t0) / 60:.1f} min → {save_dir}")
     return {

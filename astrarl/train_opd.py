@@ -180,11 +180,25 @@ def run_opd_train(args, hooks) -> None:
 
     print(f"{len(train_cases)} examples ready for training\n")
 
+    from astratune.lora_io import save_best_score, should_seed_best_at_baseline
+
     save_dir = Path(args.save_dir)
     save_dir.mkdir(parents=True, exist_ok=True)
     hooks.write_adapter_config(save_dir, args)
     hooks.save_final_adapter(model, save_dir, args)
-    hooks.save_final_adapter(model, save_dir / "best", args)
+    # Seed best/ from baseline on fresh runs; never clobber an existing best/ on restart.
+    seed_best, seeded_rate = should_seed_best_at_baseline(
+        save_dir / "best", float(base_pass_rate),
+    )
+    best_pass_rate = float(seeded_rate if seeded_rate is not None else base_pass_rate)
+    if seed_best:
+        hooks.save_final_adapter(model, save_dir / "best", args)
+        save_best_score(save_dir / "best", best_pass_rate)
+    else:
+        print(
+            f"Preserving existing best adapter at {save_dir / 'best'} "
+            f"(best_pass_rate={best_pass_rate:.1%})"
+        )
 
     from astrarl.rollout import resolve_clip_epsilons
 
@@ -204,8 +218,6 @@ def run_opd_train(args, hooks) -> None:
           f"adv_clip={args.adv_clip}")
     print(f"Eval every {args.steps_per_eval} steps, save every {args.save_every} steps\n")
 
-    # Seed from baseline so mid-run regressions cannot overwrite best/.
-    best_pass_rate = float(base_pass_rate)
     best_blended: tuple[int, int] | None = None
     t_start = time.time()
     total_rollouts = 0
@@ -334,6 +346,7 @@ def run_opd_train(args, hooks) -> None:
                 best_blended = blended
                 best_path = save_dir / "best"
                 hooks.save_final_adapter(model, best_path, args)
+                save_best_score(best_path, best_pass_rate)
                 _why = " (model-routed tie, higher blended)" if _tie else ""
                 print(f"New best: {pass_rate:.1%}{_why} → saved to {best_path}")
             print()
