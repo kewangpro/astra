@@ -1885,6 +1885,127 @@ def test_build_grpo_context_forwards_no_auto_cases(tmp_path, monkeypatch):
     assert "no_auto_cases=True" in script
 
 
+def test_build_grpo_context_generic_cold_start_uses_learner_and_dataset(tmp_path, monkeypatch):
+    """QU / mlx_grpo_generic: learner_id + no_warmstart + dataset_path, no planner adapter."""
+    monkeypatch.setattr("backend.config.settings.data_path", str(tmp_path))
+    monkeypatch.setattr("backend.config.settings.api_port", 8200)
+    monkeypatch.setattr("backend.config.settings.sandbox_host", None)
+    monkeypatch.setattr(
+        "backend.agent.code_generator._load_recipe_for_env",
+        lambda *_a, **_k: {
+            "name": "ensemble_qu_grpo_v1",
+            "task_type": "grpo",
+            "learner_id": "mlx_grpo_generic",
+            "hyperparameters": {
+                "no_warmstart": True,
+                "dataset_path": "data/query_understanding",
+                "learning_rate": 1e-6,
+                "num_layers": -1,
+                "base_model": "mlx-community/gemma-3-1b-it-4bit",
+                "no_auto_cases": True,
+                "baseline_mode": "group_mean",
+                "kl_beta": 0.02,
+            },
+        },
+    )
+    monkeypatch.setattr(
+        "backend.agent.code_generator._resolve_hyperparams",
+        lambda recipe_key, plan_hp, **kw: {
+            **{
+                "no_warmstart": True,
+                "dataset_path": "data/query_understanding",
+                "learning_rate": 1e-6,
+                "num_layers": -1,
+                "base_model": "mlx-community/gemma-3-1b-it-4bit",
+                "no_auto_cases": True,
+                "baseline_mode": "group_mean",
+                "kl_beta": 0.02,
+                "lora_rank": 16,
+                "lora_scale": 20.0,
+                "lora_dropout": 0.0,
+                "iters": 80,
+                "num_generations": 6,
+                "temp": 1.0,
+                "max_tokens": 256,
+                "eval_max_tokens": 256,
+                "finetune_dir": "/Users/kewang/finetune",
+                "python_bin": "/Users/kewang/finetune-env/bin/python",
+                "use_case": "ensemble",
+            },
+            **(plan_hp or {}),
+        },
+    )
+
+    gen = CodeGenerator(_make_provider())
+    plan = {
+        "task_type": "grpo",
+        "recipe": "ensemble_qu_grpo_v1",
+        "learner_id": "mlx_grpo_generic",
+        "hyperparameters": {"use_case": "ensemble"},
+    }
+    ctx = gen._build_grpo_context("qu-id", plan, str(tmp_path / "ckpt"))
+    assert ctx["learner_id"] == "mlx_grpo_generic"
+    assert ctx["adapter"] == ""
+    assert "no_warmstart=True" in ctx["facade_dapo_kwargs"]
+    assert 'dataset_path="data/query_understanding"' in ctx["facade_dapo_kwargs"]
+    assert "no_auto_cases=True" in ctx["facade_dapo_kwargs"]
+    assert 'baseline_mode="group_mean"' in ctx["facade_dapo_kwargs"]
+    assert "kl_beta=0.02" in ctx["facade_dapo_kwargs"]
+    assert ctx["learning_rate"] == 1e-6
+    assert ctx["num_layers"] == -1
+    assert ctx["base_model"] == "mlx-community/gemma-3-1b-it-4bit"
+
+    # Generic wrapper must omit routing-only flags and pass static safety check.
+    from backend.agent.code_generator import _GRPO_GENERIC_REMOTE_WRAPPER
+    from backend.agent.code_safety_classifier import CodeSafetyClassifier
+
+    cold_script = _GRPO_GENERIC_REMOTE_WRAPPER.format(**ctx)
+    assert '"mlx_grpo_generic"' in cold_script
+    assert "no_warmstart=True" in cold_script
+    assert 'dataset_path="data/query_understanding"' in cold_script
+    for routing_flag in ("email_weight=", "focus_weight=", "routing_only=", "prompt_template=", "reward_schema=", 'adapter=""'):
+        assert routing_flag not in cold_script
+    assert CodeSafetyClassifier._static_check(cold_script).safe
+
+    # On iter 1+ with warm_start_adapter, no_warmstart must clear so chaining works.
+    warm_ctx = gen._build_grpo_context(
+        "qu-id", plan, str(tmp_path / "ckpt1"), current_iteration=1,
+        warm_start_adapter="adapters/astra_qu_iter0/best",
+    )
+    assert warm_ctx["adapter"] == "adapters/astra_qu_iter0/best"
+    assert "no_warmstart=True" not in warm_ctx["facade_dapo_kwargs"]
+    warm_script = _GRPO_GENERIC_REMOTE_WRAPPER.format(**warm_ctx)
+    assert 'adapter="adapters/astra_qu_iter0/best"' in warm_script
+    assert "no_warmstart=True" not in warm_script
+    assert CodeSafetyClassifier._static_check(warm_script).safe
+
+
+def test_resolve_hyperparams_clears_no_warmstart_when_chaining(tmp_path, monkeypatch):
+    """Cold-start recipe no_warmstart: true must clear on iter 1+ warm_start_adapter."""
+    from backend.agent.code_generator import _resolve_hyperparams
+
+    recipe_file = tmp_path / "cold_grpo_v1.yaml"
+    recipe_file.write_text(
+        "name: cold_grpo_v1\n"
+        "task_type: grpo\n"
+        "learner_id: mlx_grpo_generic\n"
+        "hyperparameters:\n"
+        "  no_warmstart: true\n"
+        "  learning_rate: 0.000001\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr("backend.services.recipe_paths.find_recipe_file", lambda _name: recipe_file)
+    iter0 = _resolve_hyperparams("cold_grpo_v1", {})
+    assert iter0["no_warmstart"] is True
+
+    iter1 = _resolve_hyperparams(
+        "cold_grpo_v1", {}, warm_start_adapter="adapters/astra_cold_iter0/best",
+    )
+    assert iter1["adapter"] == "adapters/astra_cold_iter0/best"
+    assert iter1["no_warmstart"] is False
+    assert iter1["no_adapter"] is False
+
+
 def test_grpo_pivot_num_generations_allows_k8():
     from backend.agent.code_generator import _FINETUNE_PIVOT_RANGES_BY_TASK
 

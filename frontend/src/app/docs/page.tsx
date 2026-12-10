@@ -56,12 +56,12 @@ const TASKS: Task[] = [
     id: "reinforcement-fine-tuning",
     task: "Reinforcement fine-tuning",
     summary:
-      "A language-model policy is updated from the routing oracle in eval_cases.yaml. Online GRPO uses AstraGym routing_prompt × AstraRL mlx_grpo_routing. Offline DPO uses AstraTune mlx_dpo (preference math in astratune; product plugin supplies pairs). There is no language-model PPO trainer; PPO runs only under Environment RL.",
+      "Online GRPO supports both routing (AstraGym routing_prompt × AstraRL mlx_grpo_routing) and arbitrary JSONL tasks via a RewardPlugin (generic_jsonl × mlx_grpo_generic, e.g. Query Understanding). Offline DPO uses AstraTune mlx_dpo (preference math in astratune; product plugin supplies pairs). There is no language-model PPO trainer; PPO runs only under Environment RL.",
     algorithms: [
       {
         name: "GRPO",
         taskType: "grpo",
-        body: "Online RL: AstraRL collect_group samples completions; the product UseCasePlugin scores with the oracle; astrarl.grpo_math applies EMA advantage + PPO-style clip (learner_id mlx_grpo_routing).",
+        body: "Online RL: AstraRL collect_group samples completions; the product UseCasePlugin scores with a routing oracle (mlx_grpo_routing) or generic RewardPlugin (mlx_grpo_generic); astrarl.grpo_math applies within-group or EMA advantage, DAPO-lite PPO clip (ppo_epochs >= 2), and optional Schulman k3 KL tether (kl_beta).",
       },
       {
         name: "DPO",
@@ -74,12 +74,12 @@ const TASKS: Task[] = [
     id: "agentic-rl",
     task: "Agentic RL",
     summary:
-      "Online multi-turn tool trajectories (AstraGym agent_gym_text or e2e_stubs × AstraRL mlx_grpo_traj). Distinct from single-turn routing GRPO and from Environment RL PPO on AgentGym’s MLP policy. Stage 2 scores AgentGym milestones; Stage 3 uses e2e stub graders. Pass rate is AgentGym task_success, not the hermetic routing suite.",
+      "Online multi-turn tool trajectories (AstraGym agent_gym_text or e2e_stubs × AstraRL mlx_grpo_traj). Distinct from single-turn routing/generic GRPO and from Environment RL PPO on AgentGym’s MLP policy. Stage 2 scores AgentGym milestones; Stage 3 uses e2e stub graders. Pass rate is AgentGym task_success, not the hermetic routing suite.",
     algorithms: [
       {
         name: "Agent GRPO",
         taskType: "agrpo",
-        body: "Online: sample K multi-turn tool trajectories, score each with a pluggable trajectory reward (AgentGym or e2e stubs), and apply group-relative advantage across assistant turns with a PPO-style clip.",
+        body: "Online: sample K same-task multi-turn tool trajectories, score each with a pluggable trajectory reward (AgentGym or e2e stubs), and apply within-group GRPO advantages across assistant turns with optional PPO epochs and Schulman k3 KL tether.",
       },
     ],
   },

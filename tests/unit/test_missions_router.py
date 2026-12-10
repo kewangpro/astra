@@ -360,6 +360,46 @@ async def test_prepare_mission_params_binds_use_case_from_create():
 
 
 @pytest.mark.asyncio
+async def test_prepare_mission_params_seeds_finetune_recipe_hps_and_learner(tmp_path, monkeypatch):
+    """Non-staged grpo recipes must stamp YAML HPs + learner_id at create time."""
+    from backend.schemas.mission import MissionCreate
+    from backend.services import mission_service as ms
+
+    recipe = {
+        "name": "ensemble_qu_grpo_v1",
+        "task_type": "grpo",
+        "learner_id": "mlx_grpo_generic",
+        "gym_id": "generic_jsonl",
+        "hyperparameters": {
+            "learning_rate": 1e-6,
+            "num_layers": -1,
+            "no_warmstart": True,
+            "dataset_path": "data/query_understanding",
+        },
+        "target_metric": {"pass_rate": 0.0},
+    }
+
+    async def _fake_resolve(name, db):
+        return recipe, "NLP", "grpo"
+
+    monkeypatch.setattr(ms, "resolve_recipe", _fake_resolve)
+    payload = MissionCreate(
+        recipe="ensemble_qu_grpo_v1",
+        use_case="ensemble",
+        auto_start=False,
+    )
+    out = await ms.prepare_mission_params(payload, AsyncMock())
+    plan = out["current_plan"]
+    assert plan["learner_id"] == "mlx_grpo_generic"
+    assert plan["gym_id"] == "generic_jsonl"
+    assert plan["hyperparameters"]["learning_rate"] == 1e-6
+    assert plan["hyperparameters"]["num_layers"] == -1
+    assert plan["hyperparameters"]["no_warmstart"] is True
+    assert plan["hyperparameters"]["use_case"] == "ensemble"
+    assert "p0_lora_rank" not in plan["hyperparameters"]
+
+
+@pytest.mark.asyncio
 async def test_prepare_mission_params_binds_use_case_from_goal_marker():
     from backend.schemas.mission import MissionCreate
     from backend.services.mission_service import prepare_mission_params

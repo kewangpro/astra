@@ -227,6 +227,11 @@ async def prepare_mission_params(payload: MissionCreate, db: AsyncSession) -> di
     current_plan: Optional[dict[str, Any]] = None
     if clean_recipe_name and recipe_content:
         current_plan = {"recipe": clean_recipe_name, "task_type": task_type}
+        # Stamp top-level learner/gym so GRPO generic (mlx_grpo_generic) is not
+        # silently inferred as mlx_grpo_routing when Lead Agent invents a plan.
+        for _k in ("learner_id", "gym_id", "env_id", "algorithm"):
+            if recipe_content.get(_k):
+                current_plan[_k] = recipe_content[_k]
         stages = recipe_content.get("stages")
         if stages:
             current_plan["stages"] = stages
@@ -238,6 +243,17 @@ async def prepare_mission_params(payload: MissionCreate, db: AsyncSession) -> di
                 current_plan["recipe"] = first_stage["recipe"]
             if first_stage.get("hyperparameters"):
                 current_plan["hyperparameters"] = dict(first_stage["hyperparameters"])
+        elif recipe_content.get("hyperparameters"):
+            from backend.sandbox.manager import _FINETUNE_REMOTE_TASK_TYPES
+
+            if task_type in _FINETUNE_REMOTE_TASK_TYPES:
+                # Non-staged finetune recipes (dpo/grpo/sft/…): seed HPs at create so
+                # the loop never asks Lead Agent to invent PPO-style knobs that then
+                # show up in /plan while codegen silently re-resolves from YAML.
+                # Real incident: ensemble_qu_grpo_v1 dispatch → plan with
+                # learning_rate=0.001 / num_layers=4 / p0_lora_* while recipe had
+                # lr=1e-6 / num_layers=-1 / mlx_grpo_generic.
+                current_plan["hyperparameters"] = dict(recipe_content["hyperparameters"])
 
     # Product plugin binds at mission create (field or goal marker), not recipe HP.
     use_case = resolve_mission_use_case(payload.use_case, goal)

@@ -56,7 +56,7 @@ Living detail for DESIGN §2.5. Phase history below may still cite pre-cutover p
 | Gym-coupled `task_type` | AstraGym `gym_id` | AstraRL `learner_id` |
 |---|---|---|
 | `rl` | `gymnasium:<env_id>`, `agent_gym_vector` | `sb3_{ppo,dqn,a2c,sac,td3}` |
-| `grpo` | `routing_prompt` | `mlx_grpo_routing` |
+| `grpo` | `routing_prompt`, `generic_jsonl` | `mlx_grpo_routing`, `mlx_grpo_generic` |
 | `agrpo` | `agent_gym_text`, `e2e_stubs` | `mlx_grpo_traj` |
 | `opd` | `routing_prompt` | `mlx_opd` |
 
@@ -74,7 +74,7 @@ Living detail for DESIGN §2.5. Phase history below may still cite pre-cutover p
 | `cpt` | `mlx_cpt` | held-out `eval_loss` (full-sequence CE, optional packing, lowest-`Val loss` `best/`). Routing `bare_eval` is not the gate. Smoke: `cpt_smoke_v1`. |
 | `rpt` | `mlx_rpt` | held-out `reward_rate` (prefix accuracy, `suite_id="rpt_prefix"`). Routing `bare_eval` is not the gate. Recipes: `rpt_smoke_v1`, `rpt_reasoning_v1`. |
 
-**Ids.** Gym: `gymnasium:<env_id>`, `agent_gym_vector`, `agent_gym_text`, `e2e_stubs`, `routing_prompt`. RL: `sb3_{ppo,dqn,a2c,sac,td3}`, `mlx_grpo_routing`, `mlx_grpo_traj`, `mlx_opd`. Tune: `mlx_sft`, `mlx_dpo`, `mlx_distill`, `mlx_rft`, `mlx_star`, `mlx_rlcd`. PreTrain: `mlx_cpt`, `mlx_rpt`.
+**Ids.** Gym: `gymnasium:<env_id>`, `agent_gym_vector`, `agent_gym_text`, `e2e_stubs`, `routing_prompt`, `generic_jsonl`. RL: `sb3_{ppo,dqn,a2c,sac,td3}`, `mlx_grpo_routing`, `mlx_grpo_generic`, `mlx_grpo_traj`, `mlx_opd`. Tune: `mlx_sft`, `mlx_dpo`, `mlx_distill`, `mlx_rft`, `mlx_star`, `mlx_rlcd`. PreTrain: `mlx_cpt`, `mlx_rpt`.
 
 ### Plugin bind (`astra_plugin`)
 
@@ -84,7 +84,7 @@ Products do not own train entrypoints. They export `UseCasePlugin` (`make_hooks`
 1. `ensure_workspace_on_path(workspace)` adds `<workspace>/.astra_plugins`, `<parent>/.astra_plugins`, `<parent>`, and `<workspace>` to `sys.path`. Products whose repo root has a conflicting `<brand>.py` (e.g. Ensemble’s `ensemble.py`) ship `.astra_plugins/<brand>/__init__.py` and put `.astra_plugins` first on `PYTHONPATH`.
 2. `load_use_case(name)` imports `{name}`; if it lacks `make_hooks` + `parse_args`, it falls back to `{name}.usecase`.
 3. CLI delegates remaining argv to `plugin.parse_args(command, rest)` (or `fill_defaults`), then dispatches by pattern:
-   - **Hook bag (`grpo`, `agrpo`, `opd`, `dpo`, `rlcd`):** `validate_hooks(command, plugin.make_hooks(command))` against `HOOK_ATTRS_BY_COMMAND` → platform `run_*` loop.
+   - **Hook bag (`grpo`, `grpo_generic`, `agrpo`, `opd`, `dpo`, `rlcd`):** `validate_hooks(command, plugin.make_hooks(command))` against `HOOK_ATTRS_BY_COMMAND` → platform `run_*` loop.
    - **Harvest runner (`distill`, `rft`, `star`):** `plugin.get_runner(command)(args)` → product harvest → `astratune.ce_loop.run_ce_lora_steps`.
    - **Pure SFT (`sft`):** `astratune.train_sft.run_sft_train(args)` directly over dataset JSONL.
    - **CPT (`cpt`):** `astrapretrain.train_cpt.run_cpt_train(args)` over `{"text"}` JSONL. Loss is full-sequence (`mask_prompt` false) with optional `--pack-sequences` chunking/packing and lowest-`Val loss` `best/` selection. Goal line is mlx_lm `Iter N: Val loss`, plus `Eval every N steps`. With no `--use-case`, the platform parser uses `astrapretrain/data/cpt_smoke.jsonl`.
@@ -3287,6 +3287,14 @@ Audit against RPT (arXiv:2506.08007) found MLX runtime bugs in `train_rpt.py` ma
 - [x] **Recipe authority on create** — `backend/routers/missions.py` skips `_infer_task_type_from_goal` when `payload.recipe` is set so a dispatched recipe's `task_type` cannot be overwritten by goal prose.
 - [x] **Context- & position-aware inference** — `_infer_task_type_from_goal` ranks matches by `(is_provenance, start_pos, -specificity)`, demoting mentions preceded by `warm-start` / `after` / `from` / `following` / `resume` / `on top of` and excluding hyphen/slash-joined model names (`DeepSeek-R1-Distill-Qwen`).
 - [x] **Tests** — `test_infer_task_type_does_not_misroute_grpo_or_rpt_as_distill` and `test_create_mission_keeps_recipe_task_type_over_goal_keywords` in `tests/unit/test_missions_router.py`. Full suite: **1565 passed**.
+
+## Phase 141: Online GRPO hardening, `mlx_grpo_generic`, & recipe-authoritative finetune planning (2026-12-09)
+
+*Incidents:* (1) Online GRPO audit found `no_auto_cases: true` silently dropped by codegen, PPO/DAPO clipping inactive on single-epoch updates with no KL tether, and `train_grpo_traj` sampling different tasks inside the $K$ loop; (2) dispatching `ensemble_qu_grpo_v1` (`38a02021`) sat in `planning` while Lead Agent invented PPO-style knobs (`learning_rate=0.001`, `p0_lora_rank=16`) instead of launching `mlx_grpo_generic` with YAML knobs (`lr=1e-6`, `num_layers=-1`, `no_warmstart=true`, `dataset_path=data/query_understanding`).
+
+- [x] **Online GRPO math & loops (`astrarl/`, `astratune/lora_io.py`)** — non-negative Schulman k3 KL penalty (`exp(r) - r - 1`) in `grpo_math.py`; platform `snapshot_trainable` / `install_trainable` in `astratune/lora_io.py` with batched once-per-step ref swaps; within-group `baseline_mode=group_mean|ema`, `ppo_epochs`, `prompts_per_step`, empty-`comp_ids` NaN guard, and local per-group ref lists (no shared `case` dict mutation); same-task grouping + `kl_beta`/`ppo_epochs` in `train_grpo_traj.py`; new `mlx_grpo_generic` (`astrarl/train_grpo_generic.py`, `astrarl.cli grpo_generic`, `GRPO_GENERIC_HOOK_ATTRS`, deferred MLX imports, regression-safe `best/`, static safety auto-approval).
+- [x] **Recipe-authoritative finetune planning & wrapper (`mission_service.py`, `state_machine.py`, `code_generator.py`)** — `prepare_mission_params` stamps YAML `learner_id`/`gym_id` + finetune `hyperparameters` at create time; `LoopStateMachine` bypasses Lead Agent planning on iter 0 for recipe-dispatched single-stage finetunes (`_apply_finetune_recipe_plan`, excluding `post-training` so stage loading is not shadowed); `_GRPO_GENERIC_REMOTE_WRAPPER` omits routing-only flags; `_resolve_hyperparams` / `_build_grpo_context` forward `no_auto_cases`/`no_auto_focus`/`dataset_path`/`kl_beta`/`ppo_epochs`/`prompts_per_step`/`baseline_mode` (keeping recipe safety pins authoritative) and clear `no_warmstart=False` on iter 1+ chaining; GRPO/AGRPO pivot `num_generations` ceiling raised to 8 (Lead Agent prompt synced); `mlx_grpo_generic` evaluates from live/logged `Pass rate` instead of routing `bare_eval`.
+- [x] **Tests & docs** — `tests/unit/test_grpo_math_tether.py`, `test_build_grpo_context_generic_cold_start_uses_learner_and_dataset`, `test_resolve_hyperparams_clears_no_warmstart_when_chaining`, `test_prepare_mission_params_seeds_finetune_recipe_hps_and_learner`, `test_apply_finetune_recipe_plan_replaces_invented_hps`; synced `README.md`, `DESIGN.md`, `PRD.md`, `IMPLEMENT.md`, `/docs`. Full suite: **1578 passed**.
 
 ## Phase 142: AstraEval Gym migration (2026-12-09, Epoch 6 / 11)
 

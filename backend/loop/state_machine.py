@@ -711,6 +711,33 @@ class LoopStateMachine:
                     )
                     await self._save_plan(mission_id, plan)
                     did_replan = False
+                elif (
+                    current_iteration == 0
+                    and isinstance(mission.current_plan, dict)
+                    and mission.current_plan.get("recipe")
+                    and mission.task_type in _FINETUNE_REMOTE_TASK_TYPES
+                    and mission.task_type != "post-training"
+                ):
+                    # Recipe-dispatched single-stage finetune (dpo/grpo/sft/…):
+                    # never ask Lead Agent to invent HPs on iter 0. Real incident:
+                    # ensemble_qu_grpo_v1 sat in "planning" with PPO-style
+                    # lr=0.001 / p0_lora_* while YAML had mlx_grpo_generic + lr=1e-6.
+                    # Excludes "post-training" so stage loading below is not shadowed,
+                    # and iter 0 only so later retries/resumes never clobber resume_*
+                    # or pivoted HPs.
+                    plan = dict(mission.current_plan)
+                    plan["task_type"] = mission.task_type
+                    plan = self._apply_finetune_recipe_plan(plan)
+                    await emit_status(
+                        mission_id, "Using recipe-authoritative finetune plan",
+                        event_type="info",
+                        value=(
+                            f"{plan.get('recipe')} · {plan.get('task_type')} · "
+                            f"{plan.get('learner_id') or '?'}"
+                        ),
+                    )
+                    await self._save_plan(mission_id, plan)
+                    did_replan = False
                 elif mission.task_type == "post-training":
                     from backend.agent.code_generator import default_recipe_for_task
                     _pt_hp = {}
@@ -1283,10 +1310,14 @@ class LoopStateMachine:
                                     goal_val = getattr(self, "_live_reward_rate_best", {}).pop(
                                         mission_id, None,
                                     )
-                            elif _mission_task_type_for_eval == "rlcd":
-                                # Readout argmax accuracy from rlcd_train.py.
-                                # bare_eval scores JSON plans; RLCD's decision is
-                                # the skill distribution after "Answer:".
+                            elif _mission_task_type_for_eval == "rlcd" or (
+                                _mission_task_type_for_eval == "grpo"
+                                and plan.get("learner_id") == "mlx_grpo_generic"
+                            ):
+                                # Readout argmax accuracy from rlcd_train.py, or
+                                # task-specific Pass rate from mlx_grpo_generic
+                                # (e.g. Query Understanding). Routing bare_eval
+                                # scores Conductor JSON plans, not these tasks.
                                 goal_val = getattr(self, "_live_pass_rate_best", {}).pop(mission_id, None)
                                 if goal_val is None:
                                     pct = self._local_acc_from_log(mission_id, _PASS_RATE_RE)
@@ -2623,6 +2654,40 @@ class LoopStateMachine:
             if canon:
                 plan["algorithm"] = canon
         return cls._apply_recipe_hyperparameters(plan)
+
+    @classmethod
+    def _apply_finetune_recipe_plan(cls, plan: dict) -> dict:
+        """Force recipe YAML HPs + learner_id onto a finetune plan.
+
+        Lead Agent / critic must not invent LoRA knobs for recipe-dispatched
+        dpo/grpo/sft missions. Preserves create-time ``use_case`` and any
+        orchestrator-only keys the recipe did not pin (e.g. FailSlice focus).
+        """
+        recipe_name = str(plan.get("recipe") or "").strip()
+        if not recipe_name:
+            return plan
+        recipe = _load_recipe_for_env(recipe_name, recipe=recipe_name) or {}
+        if not recipe:
+            recipe = _load_recipe_for_env(recipe_name) or {}
+        if not recipe:
+            return plan
+        prev_hp = plan.get("hyperparameters") if isinstance(plan.get("hyperparameters"), dict) else {}
+        use_case = str((prev_hp or {}).get("use_case") or "").strip()
+        hp = dict(recipe.get("hyperparameters") or {})
+        if use_case:
+            hp["use_case"] = use_case
+        for _k in ("focus_cases", "force_gold_cases", "cases"):
+            if _k in (recipe.get("hyperparameters") or {}):
+                continue
+            if prev_hp.get(_k):
+                hp[_k] = prev_hp[_k]
+        plan["hyperparameters"] = hp
+        if recipe.get("task_type"):
+            plan["task_type"] = recipe["task_type"]
+        for _k in ("learner_id", "gym_id", "env_id", "algorithm"):
+            if recipe.get(_k):
+                plan[_k] = recipe[_k]
+        return plan
 
     @classmethod
     def _apply_recipe_hyperparameters(cls, plan: dict) -> dict:

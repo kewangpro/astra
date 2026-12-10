@@ -341,6 +341,59 @@ _named = LoopStateMachine._named_algorithm_in_goal
 _seed = LoopStateMachine._seed_plan_algorithm
 
 
+def test_apply_finetune_recipe_plan_replaces_invented_hps(tmp_path, monkeypatch):
+    """Recipe YAML wins over Lead-Agent-invented PPO-style knobs on grpo plans."""
+    from backend.loop.state_machine import LoopStateMachine
+
+    recipe_file = tmp_path / "ensemble_qu_grpo_v1.yaml"
+    recipe_file.write_text(
+        "name: ensemble_qu_grpo_v1\n"
+        "task_type: grpo\n"
+        "learner_id: mlx_grpo_generic\n"
+        "gym_id: generic_jsonl\n"
+        "hyperparameters:\n"
+        "  learning_rate: 0.000001\n"
+        "  num_layers: -1\n"
+        "  no_warmstart: true\n"
+        "  dataset_path: data/query_understanding\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(
+        "backend.loop.state_machine._load_recipe_for_env",
+        lambda *a, **k: {
+            "name": "ensemble_qu_grpo_v1",
+            "task_type": "grpo",
+            "learner_id": "mlx_grpo_generic",
+            "gym_id": "generic_jsonl",
+            "hyperparameters": {
+                "learning_rate": 1e-6,
+                "num_layers": -1,
+                "no_warmstart": True,
+                "dataset_path": "data/query_understanding",
+            },
+        },
+    )
+    plan = {
+        "recipe": "ensemble_qu_grpo_v1",
+        "task_type": "grpo",
+        "hyperparameters": {
+            "use_case": "ensemble",
+            "p0_lora_rank": 32,
+            "learning_rate": 0.001,
+            "num_layers": 4,
+            "iters": 1000,
+        },
+    }
+    out = LoopStateMachine._apply_finetune_recipe_plan(plan)
+    assert out["learner_id"] == "mlx_grpo_generic"
+    assert out["gym_id"] == "generic_jsonl"
+    assert out["hyperparameters"]["learning_rate"] == 1e-6
+    assert out["hyperparameters"]["num_layers"] == -1
+    assert out["hyperparameters"]["no_warmstart"] is True
+    assert out["hyperparameters"]["use_case"] == "ensemble"
+    assert "p0_lora_rank" not in out["hyperparameters"]
+
+
 def test_ensure_plan_use_case_create_binding_beats_learner_id_hallucination():
     """e81bc959: Lead Agent set use_case=mlx_dpo from astratune.make(\"mlx_dpo\")."""
     from types import SimpleNamespace

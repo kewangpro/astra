@@ -72,7 +72,7 @@ A task is the objective. An algorithm is the update rule. `task_type` is the san
 | Gym-coupled worker | Typical `gym_id` | Typical `learner_id` |
 |---|---|---|
 | Environment RL (`rl`) | `gymnasium:<env_id>`, `agent_gym_vector` | `sb3_ppo` / `sb3_dqn` / … |
-| Routing GRPO (`grpo`) | `routing_prompt` | `mlx_grpo_routing` |
+| Routing / Generic GRPO (`grpo`) | `routing_prompt`, `generic_jsonl` | `mlx_grpo_routing`, `mlx_grpo_generic` |
 | Agent GRPO (`agrpo`) | `agent_gym_text`, `e2e_stubs` | `mlx_grpo_traj` |
 | OPD (`opd`) | `routing_prompt` | `mlx_opd` |
 
@@ -81,7 +81,7 @@ Recipes may set `gym_id` / `learner_id` explicitly; otherwise they are inferred.
 | Task | Algorithms |
 |---|---|
 | Environment RL | PPO, DQN, A2C, SAC, TD3 (`rl`) — AstraGym × AstraRL SB3 (DQN/SAC/TD3 replay still In) |
-| Reinforcement fine-tuning | GRPO (`grpo` → AstraRL `mlx_grpo_routing`), DPO (`dpo` → AstraTune `mlx_dpo`) |
+| Reinforcement fine-tuning | GRPO (`grpo` → AstraRL `mlx_grpo_routing` or `mlx_grpo_generic`), DPO (`dpo` → AstraTune `mlx_dpo`) |
 
 | Agentic RL | Agent GRPO (`agrpo`, **online** → AstraRL `mlx_grpo_traj`) |
 | Supervised fine-tuning | SFT (`sft`, `mlx_lora`), distillation (`distill`), rejection sampling (`rft`), STaR (`star`) |

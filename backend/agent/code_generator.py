@@ -1694,6 +1694,48 @@ learner = astrarl.make(
 learner.learn()
 """
 
+# Canned remote Generic GRPO wrapper (no routing-only flags like email_weight /
+# routing_only / prompt_template / reward_schema). Used when learner_id is
+# mlx_grpo_generic (e.g. Query Understanding / Reason-on-GAP).
+_GRPO_GENERIC_REMOTE_WRAPPER = """\
+import os
+import sys
+
+os.chdir("{finetune_dir}")
+sys.path.insert(0, "{finetune_dir}")
+sys.path.insert(0, "{astra_pkg_root}")
+
+import astrarl
+
+learner = astrarl.make(
+    "{learner_id}",
+    finetune_dir="{finetune_dir}",
+    use_case="{use_case}",
+    python_bin="{python_bin}",
+    use_execv=True,
+    model="{base_model}",
+    {generic_adapter_kwarg}
+    save_dir="{checkpoint_dir}",
+    num_layers={num_layers},
+    lora_rank={lora_rank},
+    lora_dropout={lora_dropout},
+    lora_scale={lora_scale},
+    iters={iters},
+    num_generations={num_generations},
+    temp={temp},
+    max_tokens={max_tokens},
+    eval_max_tokens={eval_max_tokens},
+    learning_rate={learning_rate},
+    clip_epsilon={clip_epsilon},
+    max_grad_norm={max_grad_norm},
+    steps_per_report={steps_per_report},
+    steps_per_eval={steps_per_eval},
+    save_every={save_every},
+    {generic_extra_kwargs}
+)
+learner.learn()
+"""
+
 # Prompt retained for healers / docs; live codegen uses _GRPO_REMOTE_WRAPPER.
 _GRPO_TEMPLATE = """\
 Generate a script that runs GRPO via AstraRL MLXLearnerFacade — do NOT reimplement
@@ -3112,6 +3154,7 @@ def _resolve_hyperparams(
             # didn't. Clearing it here rather than in the template keeps the
             # rule with the value it depends on.
             hp["no_adapter"] = False
+            hp["no_warmstart"] = False
         return hp
     matching_hp = _recipe_hyperparameters_for(env_id, algorithm)
     recipe_hp = matching_hp if matching_hp is not None else {}
@@ -3386,12 +3429,16 @@ class CodeGenerator:
         elif active_task == "grpo":
             # Canned facade wrapper — LLM previously imported astrarl before
             # sys.path/chdir and invented astragym.make("gymnasium:None").
-            code = _GRPO_REMOTE_WRAPPER.format(
-                **self._build_grpo_context(
-                    mission_id, plan, checkpoint_dir, current_iteration,
-                    warm_start_adapter=warm_start_adapter,
-                )
+            _grpo_ctx = self._build_grpo_context(
+                mission_id, plan, checkpoint_dir, current_iteration,
+                warm_start_adapter=warm_start_adapter,
             )
+            _grpo_tmpl = (
+                _GRPO_GENERIC_REMOTE_WRAPPER
+                if _grpo_ctx.get("learner_id") == "mlx_grpo_generic"
+                else _GRPO_REMOTE_WRAPPER
+            )
+            code = _grpo_tmpl.format(**_grpo_ctx)
         elif active_task == "agrpo":
             code = _AGRPO_REMOTE_WRAPPER.format(
                 **self._build_agrpo_context(
@@ -3917,6 +3964,16 @@ class CodeGenerator:
         )
         if warm_start_adapter:
             hp["adapter"] = warm_start_adapter
+            hp["no_adapter"] = False
+            hp["no_warmstart"] = False
+        recipe = _load_recipe_for_env(recipe_key) or {}
+        learner_id = (
+            hp.get("learner_id")
+            or plan.get("learner_id")
+            or recipe.get("learner_id")
+            or "mlx_grpo_routing"
+        )
+        cold = bool(hp.get("no_warmstart") or hp.get("no_adapter"))
         _facade_dapo: list[str] = []
         if hp.get("clip_epsilon_low") is not None:
             _facade_dapo.append(f'clip_epsilon_low={hp["clip_epsilon_low"]},')
@@ -3932,6 +3989,12 @@ class CodeGenerator:
             _facade_dapo.append("no_auto_cases=True,")
         if hp.get("no_auto_focus"):
             _facade_dapo.append("no_auto_focus=True,")
+        if cold:
+            # mlx_grpo_generic / cold Fast distill follow-ons: never warm-start
+            # from the routing planner LoRA default.
+            _facade_dapo.append("no_warmstart=True,")
+        if hp.get("dataset_path"):
+            _facade_dapo.append(f'dataset_path="{hp["dataset_path"]}",')
         if hp.get("baseline_mode"):
             _facade_dapo.append(f'baseline_mode="{hp["baseline_mode"]}",')
         if hp.get("kl_beta") is not None and float(hp.get("kl_beta") or 0) > 0:
@@ -3949,14 +4012,28 @@ class CodeGenerator:
                 _facade_dapo.append(f'rollout_api_key="{hp["rollout_api_key"]}",')
             if hp.get("rollout_model"):
                 _facade_dapo.append(f'rollout_model="{hp["rollout_model"]}",')
+        adapter = ""
+        if not cold:
+            adapter = hp.get("adapter") or "adapters/grpo_v9_min/best"
+        generic_adapter_kwarg = (
+            "no_warmstart=True," if cold else f'adapter="{adapter}",'
+        )
+        # Generic wrapper carries no_warmstart via generic_adapter_kwarg (avoid dup)
+        # and drops routing-only flags (no_auto_cases / no_auto_focus).
+        _generic_extra = [
+            line for line in _facade_dapo
+            if not line.startswith(("no_warmstart=", "no_auto_cases=", "no_auto_focus="))
+        ]
         return {
             "finetune_dir": hp.get("finetune_dir", "/Users/kewang/finetune"),
             "python_bin": hp.get("python_bin", "/Users/kewang/finetune-env/bin/python"),
             "astra_pkg_root": _resolve_astra_pkg_root(hp),
             "use_case": _resolve_use_case(hp),
-            "learner_id": hp.get("learner_id") or plan.get("learner_id") or "mlx_grpo_routing",
+            "learner_id": learner_id,
             "base_model": hp.get("base_model", "mlx-community/gemma-3-12b-it-4bit"),
-            "adapter": hp.get("adapter", "adapters/grpo_v9_min/best"),
+            "adapter": adapter,
+            "generic_adapter_kwarg": generic_adapter_kwarg,
+            "generic_extra_kwargs": "\n    ".join(_generic_extra),
             "checkpoint_dir": checkpoint_dir,
             "num_layers": hp.get("num_layers", 8),
             "lora_rank": hp.get("lora_rank", 8),
