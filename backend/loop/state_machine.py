@@ -1223,6 +1223,22 @@ class LoopStateMachine:
                                 goal_val = _live
                         if goal_val is not None:
                             current_metrics[metric_name] = goal_val
+                    elif self._gym_suite_id_from_plan(plan):
+                        await emit_status(
+                            mission_id, f"Evaluating {metric_name} via AstraEval…",
+                            event_type="info",
+                        )
+                        self._ensure_flywheel_axes(plan, mission.current_plan)
+                        goal_val = await asyncio.to_thread(
+                            self._run_gym_suite, mission_id, plan, current_iteration
+                        )
+                        if goal_val is None:
+                            # Suite failure must not strand the loop — fall back.
+                            goal_val = await asyncio.to_thread(
+                                self._run_goal_metric_eval, mission_id, plan, metric_name
+                            )
+                        if goal_val is not None:
+                            current_metrics[metric_name] = goal_val
                     elif metric_name not in current_metrics:
                         await emit_status(
                             mission_id, f"Evaluating {metric_name}…", event_type="info"
@@ -4417,6 +4433,68 @@ class LoopStateMachine:
             case_ids=case_ids,
             diagnostics=diagnostics,
         )
+
+    @staticmethod
+    def _gym_suite_id_from_plan(plan: dict) -> Optional[str]:
+        """Return registered Gym suite_id when the plan stamps one, else None."""
+        from astraeval.suites.gym import GYM_SPECS
+
+        sid = str(plan.get("suite_id") or plan.get("eval_suite") or "").strip()
+        return sid if sid in GYM_SPECS else None
+
+    def _run_gym_suite(
+        self, mission_id: str, plan: dict, current_iteration: int
+    ) -> Optional[float]:
+        """Authoritative Gym primary via AstraEval GymSuite."""
+        from astraeval.registry import get_suite
+        from astraeval.suites.gym import GYM_SPECS
+
+        suite_id, suite_rev, _ = self._suite_axes(plan)
+        if not suite_id or suite_id not in GYM_SPECS:
+            suite_id = self._gym_suite_id_from_plan(plan) or ""
+            if not suite_id:
+                return None
+            suite_rev = int(plan.get("suite_rev") or 1)
+
+        checkpoint_dir = os.path.join(
+            settings.data_path, "missions", mission_id, "checkpoints"
+        )
+        candidates = [
+            os.path.join(checkpoint_dir, "best_model.zip"),
+            os.path.join(checkpoint_dir, "best_model.pth"),
+            os.path.join(checkpoint_dir, "value_net.pt"),
+            checkpoint_dir,
+        ]
+        ckpt = next((c for c in candidates if os.path.exists(c)), checkpoint_dir)
+        try:
+            suite = get_suite(suite_id, suite_rev)
+            result = suite.run(ckpt)
+            diagnostics = dict(result.diagnostics or {})
+            # One-release drift visibility: unseeded compare is diagnostics-only.
+            try:
+                unseeded = self._run_goal_metric_eval(
+                    mission_id, plan, result.primary_metric
+                )
+                if unseeded is not None:
+                    diagnostics["unseeded_compare"] = float(unseeded)
+            except Exception:
+                pass
+            self._emit_fail_slice(
+                mission_id,
+                plan,
+                primary=result.primary,
+                primary_metric=result.primary_metric,
+                case_ids=result.case_ids,
+                population_fingerprint=result.population_fingerprint,
+                diagnostics=diagnostics,
+            )
+            return float(result.primary)
+        except Exception as exc:
+            logger.warning(
+                "LoopStateMachine: GymSuite failed mission=%s suite=%s: %s",
+                mission_id, suite_id, exc,
+            )
+            return None
 
     def _run_hstu_suite(
         self, mission_id: str, plan: dict, current_iteration: int

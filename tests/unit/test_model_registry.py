@@ -785,3 +785,89 @@ def test_tournament_no_champion_on_full_tie(tmp_path, monkeypatch):
     assert res["leaderboard"][0]["win_rate"] == res["leaderboard"][1]["win_rate"]
     assert res["champion_id"] is None
     assert res["leaderboard"][0]["rank"] == res["leaderboard"][1]["rank"] == 1
+    assert res["suite_id"] == "rubiks_cube"
+
+
+@pytest.mark.asyncio
+async def test_tournament_recrowns_from_rl_tournament_placeholder(tmp_path):
+    """Prior suite_id=rl_tournament must not 409 when crowning onto rubiks_cube."""
+    ckpt1 = str(tmp_path / "model1.zip")
+    ckpt2 = str(tmp_path / "model2.zip")
+    open(ckpt1, "w").write("dummy")
+    open(ckpt2, "w").write("dummy")
+
+    rec1 = MagicMock()
+    rec1.id = "model-1"
+    rec1.name = "Rubik-A"
+    rec1.domain = "RubiksCube-v0"
+    rec1.checkpoint_path = ckpt1
+    rec1.weights_path = None
+    rec1.is_champion = False
+    rec1.extra_metadata = {"suite_id": "rl_tournament", "suite_rev": 1}
+    rec1.best_metric_value = 1.0
+    rec1.created_at = "1"
+
+    rec2 = MagicMock()
+    rec2.id = "model-2"
+    rec2.name = "Rubik-B"
+    rec2.domain = "RubiksCube-v0"
+    rec2.checkpoint_path = ckpt2
+    rec2.weights_path = None
+    rec2.is_champion = True
+    rec2.extra_metadata = {}
+    rec2.best_metric_value = 0.5
+    rec2.created_at = "2"
+
+    db = _make_db(item=rec1, items=[rec1, rec2])
+
+    async def _get(_cls, ident):
+        return {"model-1": rec1, "model-2": rec2}.get(ident)
+
+    db.get = AsyncMock(side_effect=_get)
+
+    fake_result = {
+        "env_id": "RubiksCube-v0",
+        "episodes": 3,
+        "suite_id": "rubiks_cube",
+        "suite_rev": 1,
+        "leaderboard": [
+            {
+                "model_id": "model-1",
+                "name": "Rubik-A",
+                "checkpoint_path": ckpt1,
+                "mean_score": 1.0,
+                "std_score": 0.0,
+                "min_score": 1.0,
+                "max_score": 1.0,
+                "win_rate": 1.0,
+                "scores": [1.0, 1.0, 1.0],
+                "rank": 1,
+            },
+            {
+                "model_id": "model-2",
+                "name": "Rubik-B",
+                "checkpoint_path": ckpt2,
+                "mean_score": 0.0,
+                "std_score": 0.0,
+                "min_score": 0.0,
+                "max_score": 0.0,
+                "win_rate": 0.0,
+                "scores": [0.0, 0.0, 0.0],
+                "rank": 2,
+            },
+        ],
+        "champion_id": "model-1",
+    }
+
+    req = TournamentRequest(
+        env_id="RubiksCube-v0",
+        model_ids=["model-1", "model-2"],
+        n_episodes=3,
+        update_champion=True,
+    )
+    with patch("backend.routers.registry.run_tournament_match", return_value=fake_result):
+        resp = await run_tournament(req, db=db)
+    assert resp["champion_id"] == "model-1"
+    assert rec1.is_champion is True
+    assert rec1.extra_metadata["suite_id"] == "rubiks_cube"
+    assert int(rec1.extra_metadata["suite_rev"]) == 1

@@ -662,6 +662,35 @@ def test_generate_training_script_writes_train_config_no_env_kwargs(tmp_path, mo
     assert cfg["env_kwargs"] == {}
 
 
+def test_generate_training_script_train_config_uses_final_curriculum_scramble(tmp_path, monkeypatch):
+    """Play / GymSuite must see final curriculum scramble_moves, not the smoke depth."""
+    monkeypatch.setattr("backend.config.settings.data_path", str(tmp_path))
+    monkeypatch.setattr("backend.config.settings.api_port", 8200)
+    monkeypatch.setattr("backend.config.settings.sandbox_host", None)
+
+    code = (
+        "import astragym\n"
+        "from stable_baselines3 import PPO\n"
+        "model = PPO('MlpPolicy', env)\n"
+        "model.learn(total_timesteps=1000, callback=callback)\n"
+    )
+    gen = CodeGenerator(_make_provider(code))
+    plan = _make_rl_plan(
+        algorithm="PPO",
+        env_id="RubiksCube-v0",
+        recipe="rubiks_ppo_v1",
+        target_metric={"solve_rate": 0.3},
+        env_kwargs={"scramble_moves": 1, "max_steps": 50},
+    )
+    with patch.object(CodeGenerator, "_query_lessons", return_value=[]):
+        asyncio.get_event_loop().run_until_complete(
+            gen.generate_training_script("mission-rubik-cfg", plan)
+        )
+    cfg_path = tmp_path / "missions" / "mission-rubik-cfg" / "checkpoints" / "train_config.json"
+    cfg = json.loads(cfg_path.read_text())
+    assert cfg["env_kwargs"]["scramble_moves"] == 5
+
+
 def test_generate_training_script_injects_lessons(tmp_path, monkeypatch):
     monkeypatch.setattr("backend.config.settings.data_path", str(tmp_path))
     monkeypatch.setattr("backend.config.settings.api_port", 8200)

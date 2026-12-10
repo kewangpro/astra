@@ -27,18 +27,12 @@ class SpecialistEvaluator:
         """
         Run the full evaluation suite for a completed training iteration.
         Returns a dict with metrics, benchmark results, and stress test results.
+
+        When the plan stamps an AstraEval suite (HSTU / routing / Gym), skip the
+        legacy BenchmarkSuite + StressTester — the loop's suite gate is authoritative.
         """
         task_type = plan.get("task_type", "rl")
-        if task_type in ("dpo", "grpo", "distill", "rft", "opd", "rlcd", "prompt", "sft", "post-training", "embed", "rerank", "hstu"):
-            domain = "nlp"
-        else:
-            env_id = plan.get("env_id") or ""
-            if "tetris" in env_id.lower():
-                domain = "tetris"
-            elif "snake" in env_id.lower():
-                domain = "snake"
-            else:
-                domain = plan.get("domain", task_type)
+        domain = self._domain_for_plan(plan, task_type)
         checkpoint_dir = os.path.join(settings.data_path, "missions", mission_id, "checkpoints")
 
         # Find the latest checkpoint
@@ -48,6 +42,20 @@ class SpecialistEvaluator:
             return {"metrics": {}, "benchmark": {}, "stress": {}, "verdict": "no_checkpoint"}
 
         logger.info("SpecialistEvaluator: evaluating mission=%s checkpoint=%s", mission_id, checkpoint_path)
+
+        if self._astraeval_owns(plan):
+            logger.info(
+                "SpecialistEvaluator: skipping Golden Set/stress — AstraEval owns mission=%s suite=%s",
+                mission_id,
+                plan.get("suite_id") or plan.get("eval_suite"),
+            )
+            return {
+                "metrics": {},
+                "benchmark": {"skipped": True, "reason": "astraeval"},
+                "stress": {"skipped": True, "reason": "astraeval"},
+                "verdict": "astraeval",
+                "checkpoint_path": checkpoint_path,
+            }
 
         # Run Golden Set benchmark
         benchmark = BenchmarkSuite(domain)
@@ -77,6 +85,42 @@ class SpecialistEvaluator:
             "verdict": verdict,
             "checkpoint_path": checkpoint_path,
         }
+
+    @staticmethod
+    def _astraeval_owns(plan: dict) -> bool:
+        from astraeval.suites.gym import GYM_SPECS
+
+        sid = str(plan.get("suite_id") or plan.get("eval_suite") or "").strip()
+        if not sid:
+            return False
+        if sid in GYM_SPECS or sid.startswith("hstu") or "routing" in sid:
+            return True
+        return sid in ("hstu_hr10", "routing_bare")
+
+    @staticmethod
+    def _domain_for_plan(plan: dict, task_type: str) -> str:
+        if task_type in (
+            "dpo", "grpo", "distill", "rft", "opd", "rlcd", "prompt",
+            "sft", "post-training", "embed", "rerank", "hstu", "agrpo",
+            "cpt", "rpt",
+        ):
+            return "nlp"
+        env_id = (plan.get("env_id") or "").lower()
+        if "tetris" in env_id:
+            return "tetris"
+        if "snake" in env_id:
+            return "snake"
+        if "rubik" in env_id:
+            return "rubiks"
+        if "2048" in env_id or "game2048" in env_id:
+            return "game2048"
+        if "pacman" in env_id or "pac-man" in env_id:
+            return "pacman"
+        if "minatar" in env_id or "breakout" in env_id or "seaquest" in env_id:
+            return "minatar"
+        if "agentgym" in env_id or "multiturnagent" in env_id:
+            return "agentgym"
+        return str(plan.get("domain") or task_type or "rl").lower()
 
     @staticmethod
     def _latest_checkpoint(checkpoint_dir: str) -> Optional[str]:

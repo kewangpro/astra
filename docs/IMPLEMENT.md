@@ -11,12 +11,12 @@ This document outlines the architectural implementation roadmap for `ASTRA` in *
 | **Epoch 3: Distributed Post-Training Foundation** | SSH Mini, DPO/GRPO, Nodes HUD, checkpoint chaining, convergence/ceiling guards | 25–41 | 17 | ✅ |
 | **Epoch 4: Distill / RFT / Prompt & Mission Product** | Distill, RFT, prompt tasks; Kanban/completed archive; eval & loop harden | 42–50, 67–73, 75–77, 82 | 19 | ✅ |
 | **Epoch 5: Arcade Suite & Live Play** | MinAtar suite, Grid Pac-Man, 2048, Rubik's Cube (engine fix, gated PPO, value net + beam search), play-on-models, policy auditor, `gym.make` pin | 51–54, 65, 74, 79, 81, 83–85, 131, 133–134, 136 | 15 | ✅ |
-| **Epoch 6: Registry, Multi-Stage FT & STaR** | Model registry & tournaments; SFT→DPO→GRPO conductor; STaR; recipe lineage polish; Gym display-name hygiene; tie-safe crowning + env-filtered Models UI | 55–63, 66, 78, 80, 86, 135, 137 | 15 | ✅ |
+| **Epoch 6: Registry, Multi-Stage FT & STaR** | Model registry & tournaments; SFT→DPO→GRPO conductor; STaR; recipe lineage polish; Gym display-name hygiene; tie-safe crowning + env-filtered Models UI; AstraEval Gym migration | 55–63, 66, 78, 80, 86, 135, 137, 142 | 16 | ✅ |
 | **Epoch 7: AgentGym & Agentic RL** | MultiTurnAgentGym PPO env; AgentGym harden; Agent GRPO (`agrpo`) + e2e stubs | 64, 98–100 | 4 | ✅ |
 | **Epoch 8: OPD, Focused RFT & Calibrated Decisions** | OPD; focused RFT lineage; RLCD; decision foundation → product `c7b78` | 87–97 | 11 | ✅ |
 | **Epoch 9: AstraGym + AstraRL** | Gym-coupled RL split; MLX facade + DAPO-lite; platform GRPO runtime extracted from product trees | 101–113 | 13 | ✅ |
 | **Epoch 10: AstraTune** | Offline LM platform sibling; LoRA I/O + SFT/DPO math; canned facades; pip-only Mini; product-neutral packs; HUD metric accuracy; flywheel event stream | 114–122, 124–125 | 11 | ✅ |
-| **Epoch 11: Complete flywheel** | AstraData + AstraEval; suite gate; FailSlice → focus_cases; Eval-owned tournament seeds | 123 | 1 | ✅ |
+| **Epoch 11: Complete flywheel** | AstraData + AstraEval; suite gate; FailSlice → focus_cases; Eval-owned tournament seeds; Gym suites (Phase 142) | 123, 142 | 2 | ✅ |
 | **Epoch 12: LoRA Champion UX** | Mini prompt infer on `/models/{id}`; LM tournament arenas (`routing` / `nlp`); operator logging | 129 | 1 | ✅ |
 | **Epoch 13: AstraPreTrain** | Continued pre-training: CPT (`mlx_cpt`, `eval_loss`, packing + best val-loss) and RPT (`mlx_rpt`, entropy-filtered prefix GRPO, `reward_rate`); recipes `cpt_smoke_v1` / `rpt_smoke_v1` / `rpt_reasoning_v1` | 130, 139 | 2 | ✅ |
 
@@ -3224,7 +3224,7 @@ Reinforcement pre-training (arXiv 2506.08007) as a first-class worker. Routing G
 - [x] **Rubik's tournament fairness** — the arena scored policy models by shaped reward (a 3-move DQN scored about 12) and beam players by solved 0/1, each at its own training scramble depth, so the DQN `96447fe0` became champion while solving 0 of 10 at 10 moves. `run_tournament_match` now scores every Rubik's model solved-or-not on the shared `RUBIKS_TOURNAMENT_ENV_KWARGS` (10 moves, 100 steps). Crowning still uses `update_champion=true`, but only a unique `(mean, win_rate)` leader is crowned (Phase 137). Test in `test_model_registry.py`.
 - [x] **Backend restart** — the user restarted Astra on 2026-12-07, so the registry and tournament changes are live.
 - [x] **Play UX: net + staged moves** — `RubiksCubeNet` shows all six faces in a cross layout beside the 3D cube. Each move aims an isometric camera at the turning face, pauses, then spins the layer (`rubiksViewMs` / `rubiksPauseMs` / `turnMs`); `RubiksPlayer` queues WebSocket frames so the next step waits for that budget. After a solve the camera resets to the default view and holds ~1.2s. No SOLVED badge on the 3D/net (side panel only).
-- [ ] **Not covered** — no AstraEval suite for RubiksCube-v0. Only `hstu_hr10` and `routing_bare` are registered, so Rubik's missions have no suite-owned gate or ceiling and their champions are stamped with the generic `rl_tournament` suite. Goal eval (`_rollout_autodidactic`, beam solve rate) and the tournament do measure solve rate, but neither is a registered suite.
+- [x] **AstraEval Gym suites** — covered in Phase 138 (`rubiks_cube` and other Gym envs registered; champions stamp env suite_id).
 
 ## Phase 135: Gym registry display-name hygiene (2026-12-07, Epoch 6)
 
@@ -3287,3 +3287,14 @@ Audit against RPT (arXiv:2506.08007) found MLX runtime bugs in `train_rpt.py` ma
 - [x] **Recipe authority on create** — `backend/routers/missions.py` skips `_infer_task_type_from_goal` when `payload.recipe` is set so a dispatched recipe's `task_type` cannot be overwritten by goal prose.
 - [x] **Context- & position-aware inference** — `_infer_task_type_from_goal` ranks matches by `(is_provenance, start_pos, -specificity)`, demoting mentions preceded by `warm-start` / `after` / `from` / `following` / `resume` / `on top of` and excluding hyphen/slash-joined model names (`DeepSeek-R1-Distill-Qwen`).
 - [x] **Tests** — `test_infer_task_type_does_not_misroute_grpo_or_rpt_as_distill` and `test_create_mission_keeps_recipe_task_type_over_goal_keywords` in `tests/unit/test_missions_router.py`. Full suite: **1565 passed**.
+
+## Phase 142: AstraEval Gym migration (2026-12-09, Epoch 6 / 11)
+
+*Problem:* Snake/Tetris/2048/Rubik/MinAtar/Pac-Man/AgentGym still gated via unseeded `_run_goal_metric_eval` + mostly-unused `GOLDEN_SETS` / stub `StressTester`, while HSTU / routing already used AstraEval. Gym arenas stamped placeholder `suite_id=rl_tournament`. `_rollout` max-aggregated `solve_rate`.
+
+- [x] **`GymSuite`** — [astraeval/suites/gym.py](astraeval/suites/gym.py) + per-env specs; registered in `_SUITE_TYPES`; suite eval seeds `1000+ep`; `seeded_metric_rollout` wraps SB3 / AC / BeamPlayer loaders; `solve_rate` added to `_RATE_METRICS`.
+- [x] **Loop** — `_run_gym_suite` + FailSlice; branch when plan stamps a Gym `eval_suite`; `_run_goal_metric_eval` remains fallback.
+- [x] **SpecialistEvaluator** — skips Golden Set / stress when AstraEval owns the mission; arcade domain mapping fixed.
+- [x] **Recipes** — platform Gym recipes stamp `eval_suite` / `suite_rev: 1`; `train_config.json` records final curriculum `scramble_moves` / grid size.
+- [x] **Tournament** — env → registered suite_id; champion `suite_rev` 409 scoped by `suite_id` (migratable from `rl_tournament`).
+- [x] **Docs / tests** — DESIGN / PRD / RECIPES / README / UX_SPEC / IMPLEMENT; GymSuite + specialist + tournament re-crown + curriculum scramble tests. Full suite: **1583 passed**.

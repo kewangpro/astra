@@ -47,7 +47,8 @@
   - **LoRA**: target `routing` or `nlp` — one suite score per adapter from registered metrics (`pass_rate`×100 or `100/(1+eval_loss)`); Mini `adapters/…` paths are valid candidates (no local zip required). Episode chips hidden.
   - Dynamic Leaderboard (competition ranks — tied mean + win rate share a rank; Mean Score ± Std, Min/Max; Gym also Win Rate % and per-seed bars).
   - Crowns only a **unique** top (`update_champion=true`); crowning is exclusive per domain. A full tie leaves `champion_id=null`, shows **Tie — no champion**, and does **not** badge discovery-order row 1 as Winner (Winner / gold highlight only when `entry.model_id === champion_id`).
-  - Rubik's Cube: eligible models are scored solved or not on the same 10-move scrambles (`RUBIKS_TOURNAMENT_ENV_KWARGS`), not on shaped reward or their own training depth. Entries need train `scramble_moves >= 10` or `autodidactic_value` (beam); shallower curriculum/smoke checkpoints are skipped.
+  - Gym arenas stamp the env's AstraEval suite_id (`snake`, `rubiks_cube`, …). Mission gates for stamped Gym recipes use `GymSuite` (suite eval seeds `1000+ep`, FailSlice seed ids); create-time ceilings come from the suite.
+  - Rubik's Cube: eligible models are scored solved or not on the same 10-move scrambles (`RUBIKS_TOURNAMENT_ENV_KWARGS`), not on shaped reward or their own training depth. Entries need train `scramble_moves >= 10` or `autodidactic_value` (beam); shallower curriculum/smoke checkpoints are skipped. Mission gate depth follows final curriculum `scramble_moves` in `train_config.json`.
 
 ### 2.5. The Completed Missions Archive (`/completed`)
 - **Gallery Layout**: Modeled after the Recipe Library (`/recipes`) with dark glass UI, KPI overview cards, and responsive 3-column card grid (`grid-cols-1 md:grid-cols-2 lg:grid-cols-3`).

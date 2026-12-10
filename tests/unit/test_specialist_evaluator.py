@@ -73,3 +73,31 @@ async def test_evaluate_with_none_env_id(tmp_path, monkeypatch):
     res = await evaluator.evaluate("test-mission", plan)
     assert res["verdict"] == "no_checkpoint"
 
+
+@pytest.mark.asyncio
+async def test_evaluate_skips_golden_when_gym_suite_stamped(tmp_path, monkeypatch):
+    from backend.config import settings
+
+    monkeypatch.setattr(settings, "data_path", str(tmp_path))
+    mission = tmp_path / "missions" / "m1" / "checkpoints"
+    mission.mkdir(parents=True)
+    (mission / "best_model.zip").write_bytes(b"x")
+    evaluator = SpecialistEvaluator()
+    plan = {
+        "task_type": "rl",
+        "env_id": "Snake-v0",
+        "eval_suite": "snake",
+        "suite_id": "snake",
+        "suite_rev": 1,
+    }
+    res = await evaluator.evaluate("m1", plan)
+    assert res["verdict"] == "astraeval"
+    assert res["benchmark"].get("skipped") is True
+    assert res["stress"].get("skipped") is True
+
+
+def test_domain_for_plan_maps_arcade_envs():
+    assert SpecialistEvaluator._domain_for_plan({"env_id": "RubiksCube-v0"}, "rl") == "rubiks"
+    assert SpecialistEvaluator._domain_for_plan({"env_id": "MinAtar-Breakout-v0"}, "rl") == "minatar"
+    assert SpecialistEvaluator._domain_for_plan({"env_id": "GridPacMan-v0"}, "rl") == "pacman"
+

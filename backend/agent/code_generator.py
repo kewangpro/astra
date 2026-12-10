@@ -3549,13 +3549,24 @@ class CodeGenerator:
             _algo = canonicalize_algorithm(plan.get("algorithm", "PPO")) or "PPO"
             # Eval-time search depth (0 = policy only). Read by goal eval and play;
             # only recipes opt in, so default missions are unchanged.
-            _eval_lookahead = int(
-                _load_recipe_for_env(_env_id, _algo, plan.get("recipe")).get("eval_lookahead", 0) or 0
+            _recipe_for_cfg = _load_recipe_for_env(_env_id, _algo, plan.get("recipe"))
+            _eval_lookahead = int(_recipe_for_cfg.get("eval_lookahead", 0) or 0)
+            _env_kwargs_cfg = dict(
+                _resolve_env_kwargs(_env_id, plan.get("env_kwargs"), plan.get("recipe"))
             )
+            # Play / GymSuite gate must see the *final* curriculum depth (e.g.
+            # scramble_moves / grid size), not the recipe base env_kwargs which
+            # may still hold the smoke/start depth after a multi-phase run.
+            _phases = (_recipe_for_cfg.get("curriculum") or {}).get("phases") or []
+            if _phases:
+                _last = _phases[-1] if isinstance(_phases[-1], dict) else {}
+                for _k in ("scramble_moves", "grid_h", "grid_w"):
+                    if _k in _last:
+                        _env_kwargs_cfg[_k] = _last[_k]
             train_cfg = {
                 "algorithm": _algo,
                 "env_id": _env_id,
-                "env_kwargs": _resolve_env_kwargs(_env_id, plan.get("env_kwargs"), plan.get("recipe")),
+                "env_kwargs": _env_kwargs_cfg,
                 "trainer_type": plan.get("trainer_type", ""),
                 "eval_lookahead": _eval_lookahead if _eval_lookahead in (1, 2) else 0,
             }

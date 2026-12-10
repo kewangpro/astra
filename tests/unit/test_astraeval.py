@@ -7,7 +7,15 @@ from pathlib import Path
 import pytest
 
 from astraeval.gate import reject_over_ceiling, should_unlock_hard_phase, suite_ceiling
-from astraeval.registry import get_suite, parse_suite_ref, tournament_seed
+from astraeval.registry import get_suite, parse_suite_ref, registered_suite_ids, tournament_seed
+from astraeval.suites.gym import (
+    FROZEN_FINGERPRINTS_V1,
+    GYM_SPECS,
+    GymSuite,
+    fingerprint_spec,
+    suite_eval_seeds,
+    suite_id_for_env,
+)
 from astraeval.suites.hstu_hr10 import HstuHr10Suite
 from astraeval.suites.routing_bare import RoutingBareEvalSuite
 
@@ -81,3 +89,62 @@ def test_get_suite_unknown():
 def test_hard_phase_unlock_hint():
     assert should_unlock_hard_phase(plateau_iters=2) is False
     assert should_unlock_hard_phase(plateau_iters=3) is True
+
+
+def test_gym_suites_registered_and_env_map():
+    ids = set(registered_suite_ids())
+    assert "snake" in ids and "rubiks_cube" in ids and "hstu_hr10" in ids
+    assert suite_id_for_env("Snake-v0") == "snake"
+    assert suite_id_for_env("RubiksCube-v0") == "rubiks_cube"
+    assert suite_id_for_env("MinAtar-Seaquest-v0") == "minatar_seaquest"
+    suite = get_suite("snake")
+    assert isinstance(suite, GymSuite)
+    assert suite.primary_metric == "food_eaten"
+    assert suite.ceiling["food_eaten"] == pytest.approx(100.0)
+
+
+def test_gym_suite_report_max_vs_mean_and_case_ids():
+    snake = get_suite("snake")
+    r = snake.run(
+        {
+            "primary": 42.0,
+            "scores": [10.0, 42.0, 5.0],
+            "seeds": [1000, 1001, 1002],
+        }
+    )
+    assert r.primary == pytest.approx(42.0)
+    assert r.case_ids == ["seed:1002"]
+    assert r.suite_id == "snake"
+
+    rubik = get_suite("rubiks_cube")
+    r2 = rubik.run(
+        {
+            "primary": 0.5,
+            "scores": [1.0, 0.0, 1.0, 0.0],
+            "seeds": suite_eval_seeds(4),
+        }
+    )
+    assert r2.primary == pytest.approx(0.5)
+    assert r2.case_ids == ["seed:1001", "seed:1003"]
+    assert "scores" in r2.diagnostics
+    assert rubik.spec.aggregation == "mean"
+
+
+def test_gym_suite_rev1_fingerprints_frozen():
+    """Intentional suite contract changes must bump suite_rev, not silently drift."""
+    assert set(FROZEN_FINGERPRINTS_V1) == set(GYM_SPECS)
+    for sid, spec in GYM_SPECS.items():
+        assert fingerprint_spec(spec) == FROZEN_FINGERPRINTS_V1[sid]
+
+
+def test_gym_suite_ceiling_reject():
+    assert suite_ceiling("snake@1")["food_eaten"] == pytest.approx(100.0)
+    assert reject_over_ceiling({"food_eaten": 50}, "snake@1") is None
+    hit = reject_over_ceiling({"food_eaten": 101}, "snake@1")
+    assert hit is not None and hit[0] == "food_eaten"
+
+
+def test_rate_metrics_include_solve_rate():
+    from backend.evaluator.benchmark import _RATE_METRICS
+
+    assert "solve_rate" in _RATE_METRICS

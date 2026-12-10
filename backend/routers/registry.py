@@ -778,26 +778,39 @@ async def run_tournament(payload: TournamentRequest, db: AsyncSession = Depends(
         champ_rec = await db.get(ModelRecord, champ_id)
         if champ_rec:
             # Champions must record matching suite_rev (AstraEval tournament seeds).
+            # Scope the 409 by suite_id so migrating off placeholder `rl_tournament`
+            # (or a missing prior suite_id) can re-crown onto a real Gym suite.
             suite_rev = result.get("suite_rev")
             suite_id = result.get("suite_id") or "rl_tournament"
             meta = dict(champ_rec.extra_metadata or {})
             prior_rev = meta.get("suite_rev")
-            if prior_rev is not None and suite_rev is not None and int(prior_rev) != int(suite_rev):
+            prior_sid = str(meta.get("suite_id") or "").strip()
+            migratable_prior = (not prior_sid) or prior_sid == "rl_tournament"
+            same_suite = prior_sid == str(suite_id)
+            if (
+                same_suite
+                and not migratable_prior
+                and prior_rev is not None
+                and suite_rev is not None
+                and int(prior_rev) != int(suite_rev)
+            ):
                 raise HTTPException(
                     status_code=409,
                     detail=(
-                        f"champion suite_rev mismatch: model has suite_rev={prior_rev}, "
-                        f"tournament used suite_rev={suite_rev} (suite_id={suite_id}). "
-                        f"Re-run on matching suite_rev or clear metadata."
+                        f"champion suite_rev mismatch: model has suite_id={prior_sid} "
+                        f"suite_rev={prior_rev}, tournament used suite_rev={suite_rev} "
+                        f"(suite_id={suite_id}). Re-run on matching suite_rev or clear metadata."
                     ),
                 )
             meta["suite_id"] = suite_id
             meta["suite_rev"] = suite_rev
             champ_rec.extra_metadata = meta
-            all_in_domain = await db.execute(
-                select(ModelRecord).where(ModelRecord.domain == champ_rec.domain)
-            )
-            for other in all_in_domain.scalars():
+            all_in_domain = (
+                await db.execute(
+                    select(ModelRecord).where(ModelRecord.domain == champ_rec.domain)
+                )
+            ).scalars().all()
+            for other in all_in_domain:
                 other.is_champion = (other.id == champ_id)
             await db.commit()
 

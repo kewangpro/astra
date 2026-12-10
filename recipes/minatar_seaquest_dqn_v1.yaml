@@ -1,6 +1,8 @@
 name: minatar_seaquest_dqn_v1
 domain: minatar_seaquest
 task_type: rl
+eval_suite: minatar_seaquest
+suite_rev: 1
 gym_id: gymnasium:MinAtar-Seaquest-v0
 learner_id: sb3_dqn
 trainer_type: sb3

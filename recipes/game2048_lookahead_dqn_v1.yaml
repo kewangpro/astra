@@ -1,6 +1,8 @@
 name: game2048_lookahead_dqn_v1
 domain: game2048
 task_type: rl
+eval_suite: game2048
+suite_rev: 1
 gym_id: gymnasium:Game2048-v0
 learner_id: sb3_dqn
 trainer_type: lookahead_dqn

@@ -75,6 +75,8 @@ RUBIKS_TOURNAMENT_ENV_KWARGS = {"scramble_moves": 10, "max_steps": 100}
 
 _LOOKAHEAD_TRAINER_TYPES = {"actor_critic", "lookahead_dqn", "lookahead_ppo", "lookahead_a2c"}
 _AUTODIDACTIC_TRAINER_TYPE = "autodidactic_value"
+# Rate metrics must use mean aggregation (solve_rate was incorrectly max'd).
+_RATE_METRICS = frozenset({"task_success", "pass_rate", "success_rate", "solve_rate"})
 
 
 def _is_autodidactic(checkpoint_path: str) -> bool:
@@ -234,7 +236,7 @@ def _rollout_actor_critic(checkpoint_path: str, env_id: str, n_episodes: int = 1
                 except (TypeError, ValueError):
                     pass
         info_summary = {
-            k: float(np.mean(vs)) if k in ("task_success", "pass_rate", "success_rate") else float(np.max(vs))
+            k: float(np.mean(vs)) if k in _RATE_METRICS else float(np.max(vs))
             for k, vs in info_accum.items()
         }
         return float(np.mean(rewards)), info_summary
@@ -334,15 +336,132 @@ def _rollout(checkpoint_path: str, env_id: str, n_episodes: int = 10, env_kwargs
                 except (TypeError, ValueError):
                     pass
         env.close()
-        # Use mean for rate metrics (task_success, pass_rate, etc.), max for peak metrics (food_eaten, lines_cleared).
+        # Use mean for rate metrics (task_success, pass_rate, solve_rate, …),
+        # max for peak metrics (food_eaten, lines_cleared, score).
         info_summary = {
-            k: float(np.mean(vs)) if k in ("task_success", "pass_rate", "success_rate") else float(np.max(vs))
+            k: float(np.mean(vs)) if k in _RATE_METRICS else float(np.max(vs))
             for k, vs in info_accum.items()
         }
         return float(np.mean(rewards)), info_summary
     except Exception as exc:
         logger.warning("BenchmarkSuite rollout failed env=%s: %s", env_id, exc)
         return 0.0, {}
+
+
+def seeded_metric_rollout(
+    checkpoint_path: str,
+    env_id: str,
+    *,
+    seeds: list,
+    primary_metric: str,
+    env_kwargs: Optional[dict] = None,
+) -> list:
+    """Per-seed primary metric for AstraEval GymSuite.
+
+    Wraps the same player loaders as ``_rollout`` / tournament (SB3, actor-critic,
+    BeamPlayer) but resets with explicit seeds so suite eval stays reproducible
+    and off the tournament ``2000+ep`` population.
+    """
+    import numpy as np
+    import gymnasium as gym
+
+    if _PROJECT_ROOT not in sys.path:
+        sys.path.insert(0, _PROJECT_ROOT)
+    from envs.register import register_for_env_id
+    from envs.rubiks_search import BeamPlayer
+
+    register_for_env_id(env_id)
+    kw = dict(env_kwargs or _load_env_kwargs(checkpoint_path))
+    path = checkpoint_path
+    model = None
+    is_ac = False
+
+    if _is_autodidactic(path):
+        model = _load_autodidactic_player(path)
+    elif _is_actor_critic(path):
+        pth = path.replace(".zip", ".pth") if path.endswith(".zip") else path
+        if not pth.endswith(".pth"):
+            pth = path
+        if os.path.exists(pth):
+            import torch
+            from envs.actor_critic_net import ActorCriticNet, Game2048ValueNet
+            sys.modules["__main__"].ActorCriticNet = ActorCriticNet
+            sys.modules["__main__"].Game2048ValueNet = Game2048ValueNet
+            try:
+                model = torch.load(pth, weights_only=False)
+                model.eval()
+                is_ac = True
+                path = pth
+            except Exception as exc:
+                logger.warning("seeded_metric_rollout: AC load failed %s: %s", pth, exc)
+    if model is None and not _is_autodidactic(checkpoint_path):
+        from stable_baselines3 import PPO, SAC, A2C, DQN, TD3
+        for cls in (PPO, DQN, SAC, A2C, TD3):
+            try:
+                model = cls.load(path)
+                break
+            except Exception:
+                continue
+
+    scores: list = []
+    is_rubiks = str(env_id).startswith("RubiksCube")
+    for seed in seeds:
+        if model is None:
+            scores.append(0.0)
+            continue
+        env = gym.make(env_id, **kw)
+        base = env.unwrapped
+        obs, _ = env.reset(seed=int(seed))
+        if isinstance(model, BeamPlayer):
+            model.reset()
+        done = truncated = False
+        ep_info: dict = {}
+        ep_reward = 0.0
+        while not done and not truncated:
+            if isinstance(model, BeamPlayer):
+                action = int(model.next_action(base._cube))
+            elif is_ac:
+                import torch
+                next_states = base.get_next_states() if hasattr(base, "get_next_states") else None
+                if next_states:
+                    acts = list(next_states.keys())
+                    states = list(next_states.values())
+                    with torch.no_grad():
+                        st_t = torch.as_tensor(np.array(states), dtype=torch.float32)
+                        val = model(st_t)
+                        if isinstance(val, tuple):
+                            val = val[1]
+                        v = np.atleast_1d(val.squeeze().cpu().numpy())
+                        action = acts[int(np.argmax(v))] if acts else 0
+                else:
+                    action = 0
+            else:
+                action, _ = model.predict(obs, deterministic=True)
+            obs, r, done, truncated, info = env.step(action)
+            ep_reward += float(r)
+            if done or truncated:
+                ep_info = info or {}
+        env.close()
+
+        if primary_metric == "solve_rate" or (
+            is_rubiks and primary_metric in ("solve_rate", "solved")
+        ):
+            from envs.rubiks_cube_env import solved_cube
+            scores.append(float(np.array_equal(base._cube, solved_cube())))
+        elif primary_metric in ep_info:
+            try:
+                scores.append(float(ep_info[primary_metric]))
+            except (TypeError, ValueError):
+                scores.append(0.0)
+        elif primary_metric == "lines_cleared" and hasattr(base, "_lines_cleared_episode"):
+            scores.append(float(base._lines_cleared_episode))
+        elif primary_metric == "food_eaten" and hasattr(base, "_food_eaten"):
+            scores.append(float(base._food_eaten))
+        elif primary_metric == "score" and hasattr(base, "_score"):
+            scores.append(float(base._score))
+        else:
+            scores.append(float(ep_reward))
+    return scores
 
 
 @dataclass
@@ -650,6 +769,13 @@ def run_tournament_match(
 
     suite_id = "rl_tournament"
     suite_rev = 1
+    try:
+        from astraeval.suites.gym import suite_id_for_env as _suite_id_for_env
+        _mapped = _suite_id_for_env(env_id)
+        if _mapped:
+            suite_id = _mapped
+    except Exception:
+        pass
     if isinstance(env_kwargs, dict):
         suite_id = str(env_kwargs.get("suite_id") or suite_id)
         suite_rev = int(env_kwargs.get("suite_rev") or suite_rev)

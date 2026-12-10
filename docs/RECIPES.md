@@ -34,7 +34,7 @@ Not every recipe uses every field.
 | `metric_ceiling` | Upper bound used for normalization and the metric-gap display. |
 | `eval_lookahead` | Optional. Greedy lookahead depth for goal eval and play; default 0 (policy only). |
 | `autodidactic` | Optional. Settings block for `trainer_type: autodidactic_value` (§4.5). |
-| `dataset_id`/`dataset_rev`, `eval_suite`/`suite_rev` | Pinned data and eval (AstraData / AstraEval), used by `hstu_ml1m_v1` and `rpt_reasoning_v1`. |
+| `dataset_id`/`dataset_rev`, `eval_suite`/`suite_rev` | Pinned data and eval (AstraData / AstraEval). HSTU / RPT use these; platform Gym recipes stamp per-env suites (`snake`, `tetris`, `game2048`, `rubiks_cube`, MinAtar / Pac-Man / `agent_gym`) so create-time ceilings and loop gates come from AstraEval. |
 | `provenance` | Where the values came from, for example a mission id and its best score. |
 
 ---

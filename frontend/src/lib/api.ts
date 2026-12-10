@@ -129,6 +129,8 @@ export interface TournamentResponse {
   episodes: number;
   leaderboard: TournamentEntry[];
   champion_id: string | null;
+  suite_id?: string | null;
+  suite_rev?: number | null;
 }
 
 export interface ModelInferRequest {

@@ -74,6 +74,8 @@ class TournamentResponse(BaseModel):
     episodes: int
     leaderboard: list[TournamentEntry]
     champion_id: Optional[str] = None
+    suite_id: Optional[str] = None
+    suite_rev: Optional[int] = None
 
 
 class ModelInferRequest(BaseModel):

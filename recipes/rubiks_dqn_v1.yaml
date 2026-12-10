@@ -2,6 +2,8 @@ name: rubiks_dqn_v1
 version: "1.0.0"
 created_at: "2026-12-04"
 task_type: rl
+eval_suite: rubiks_cube
+suite_rev: 1
 gym_id: gymnasium:RubiksCube-v0
 learner_id: sb3_dqn
 domain: RubiksCube

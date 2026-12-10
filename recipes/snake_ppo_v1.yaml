@@ -2,6 +2,8 @@ name: snake_ppo_v1
 version: "2.0.0"
 created_at: "2026-06-22"
 task_type: rl
+eval_suite: snake
+suite_rev: 1
 gym_id: gymnasium:Snake-v0
 learner_id: sb3_ppo
 domain: Snake
