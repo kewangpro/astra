@@ -4,6 +4,7 @@ import asyncio
 import glob
 import json
 import os
+import re
 from datetime import datetime, timezone
 from typing import Optional, List
 from fastapi import APIRouter, Depends, HTTPException, status
@@ -13,7 +14,7 @@ from backend.database import get_db
 from backend.config import settings
 from backend.logging_config import get_logger
 from backend.models.experiment import Experiment
-from backend.models.mission import Mission
+from backend.models.mission import Mission, MissionStatus
 from backend.models.model_registry import ModelRecord
 from backend.schemas.experiment import ExperimentCreate, ExperimentRead, ExperimentUpdate
 from backend.schemas.model_registry import (
@@ -228,6 +229,19 @@ async def create_model_record(payload: ModelRecordCreate, db: AsyncSession = Dep
 
 
 _DELETED_SUFFIX = ".registry_deleted"
+_ADAPTER_MISSION_PREFIX_RE = re.compile(r"adapters/astra_([0-9a-f]{8})_", re.IGNORECASE)
+
+_MLX_TASK_TYPES = frozenset({
+    "dpo", "grpo", "agrpo", "distill", "rft", "opd", "rlcd",
+    "sft", "mlx_lora", "post-training", "star", "cpt", "rpt",
+})
+_LOCAL_NON_RL_CHECKPOINT_FILES = (
+    "best.pt",
+    "last.pt",
+    "model.safetensors",
+    "model.joblib",
+    "conductor_variant.md",
+)
 
 
 def _deleted_from_registry(ckpt_path: str) -> bool:
@@ -239,15 +253,231 @@ def _deleted_from_registry(ckpt_path: str) -> bool:
         return False
 
 
-def _mark_deleted_from_registry(ckpt_path: Optional[str]) -> None:
-    p = canonical_checkpoint_path(ckpt_path) if ckpt_path else None
-    if not p or not os.path.exists(p):
-        return
+def _mission_deleted_marker(mission_id: str) -> str:
+    return os.path.join(_missions_dir(), mission_id, _DELETED_SUFFIX)
+
+
+def _mission_deleted_from_registry(mission_id: str, updated_at: Optional[datetime] = None) -> bool:
+    """True when a mission-synced record was deleted and the mission has not been updated since."""
+    marker = _mission_deleted_marker(mission_id)
     try:
-        with open(p + _DELETED_SUFFIX, "w") as f:
-            f.write(datetime.now(timezone.utc).isoformat())
-    except OSError as e:
-        logger.warning("Could not mark %s as deleted from the registry: %s", p, e)
+        marker_mtime = os.path.getmtime(marker)
+    except OSError:
+        return False
+    if updated_at is not None:
+        try:
+            ts = updated_at.timestamp() if updated_at.tzinfo else updated_at.replace(tzinfo=timezone.utc).timestamp()
+            return marker_mtime >= ts
+        except Exception:
+            pass
+    return True
+
+
+def _mark_deleted_from_registry(ckpt_path: Optional[str], mission_id: Optional[str] = None) -> None:
+    p = canonical_checkpoint_path(ckpt_path) if ckpt_path else None
+    wrote_local = False
+    if p and os.path.exists(p):
+        try:
+            with open(p + _DELETED_SUFFIX, "w") as f:
+                f.write(datetime.now(timezone.utc).isoformat())
+            wrote_local = True
+        except OSError as e:
+            logger.warning("Could not mark %s as deleted from the registry: %s", p, e)
+    if mission_id and not wrote_local:
+        marker = _mission_deleted_marker(mission_id)
+        try:
+            os.makedirs(os.path.dirname(marker), exist_ok=True)
+            with open(marker, "w") as f:
+                f.write(datetime.now(timezone.utc).isoformat())
+        except OSError as e:
+            logger.warning("Could not mark mission %s as deleted from the registry: %s", mission_id, e)
+
+
+def _domain_for_completed_mission(mission: Mission) -> str:
+    """Map a completed non-RL mission to a clean registry domain."""
+    tt = (mission.task_type or "").strip().lower()
+    if tt in ("rlcd", "star", "agrpo", "cpt", "rpt", "hstu", "embed", "rerank", "ml", "prompt"):
+        return tt
+    plan = mission.current_plan if isinstance(mission.current_plan, dict) else {}
+    eval_suite = str(plan.get("eval_suite") or "").strip().lower()
+    learner_id = str(plan.get("learner_id") or "").strip().lower()
+    gym_id = str(plan.get("gym_id") or "").strip().lower()
+    recipe = str(plan.get("recipe") or "").strip().lower()
+    goal = str(mission.goal or "").strip().lower()
+    if (
+        eval_suite == "routing_bare"
+        or learner_id == "mlx_grpo_routing"
+        or gym_id == "routing_prompt"
+        or "routing" in recipe
+        or "routing" in goal
+        or "conductor" in goal
+        or tt == "post-training"
+    ):
+        return "routing"
+    return "nlp"
+
+
+def _local_non_rl_checkpoint(mission_id: str) -> Optional[str]:
+    """Find a local checkpoint artifact under data/missions/<id>/checkpoints/."""
+    ckpt_dir = os.path.join(_missions_dir(), mission_id, "checkpoints")
+    if not os.path.isdir(ckpt_dir):
+        return None
+    for fn in _LOCAL_NON_RL_CHECKPOINT_FILES:
+        candidate = os.path.join(ckpt_dir, fn)
+        if os.path.exists(candidate):
+            return canonical_checkpoint_path(candidate) or candidate
+    return None
+
+
+def _framework_for_task_type(task_type: str) -> str:
+    tt = (task_type or "").strip().lower()
+    if tt in _MLX_TASK_TYPES:
+        return "mlx"
+    if tt == "hstu":
+        return "torch"
+    if tt in ("embed", "rerank"):
+        return "sentence-transformers"
+    if tt == "ml":
+        return "scikit-learn"
+    if tt == "prompt":
+        return "prompt"
+    return "torch"
+
+
+def _name_for_completed_mission(mission: Mission, domain: str) -> str:
+    plan = mission.current_plan if isinstance(mission.current_plan, dict) else {}
+    recipe = str(plan.get("recipe") or "").strip()
+    mid8 = str(mission.id)[:8]
+    if recipe:
+        return f"{recipe} ({mid8})"
+    tt = (mission.task_type or domain or "model").upper()
+    if tt.lower() == (domain or "").lower():
+        return f"{tt} ({mid8})"
+    return f"{tt} {domain} ({mid8})"
+
+
+def _adapter_prefix_from_path(path: Optional[str]) -> Optional[str]:
+    if not path:
+        return None
+    m = _ADAPTER_MISSION_PREFIX_RE.search(path.replace("\\", "/"))
+    return m.group(1).lower() if m else None
+
+
+async def _auto_sync_completed_missions(db: AsyncSession) -> None:
+    """Register completed non-RL missions that have a checkpoint into ModelRecord.
+
+    Avoids duplicating existing manual LoRA records (matching by mission_id,
+    8-char adapter mission prefix, or checkpoint path) and honors deletion
+    markers written by ``delete_model_record``.
+    """
+    try:
+        m_res = await db.execute(
+            select(Mission).where(
+                Mission.status == MissionStatus.COMPLETED,
+                Mission.task_type != "rl",
+            )
+        )
+        completed_missions = [
+            m for m in m_res.scalars().all()
+            if isinstance(m, Mission) and (m.task_type or "").lower() != "rl"
+        ]
+    except Exception:
+        return
+
+    if not completed_missions:
+        return
+
+    try:
+        r_res = await db.execute(select(ModelRecord))
+        existing_records = [r for r in r_res.scalars().all() if isinstance(r, ModelRecord)]
+    except Exception:
+        existing_records = []
+
+    existing_mission_ids: set[str] = set()
+    existing_prefixes: set[str] = set()
+    existing_paths: set[str] = set()
+
+    for rec in existing_records:
+        mid = mission_id_from_model(rec)
+        if mid:
+            existing_mission_ids.add(mid)
+            existing_prefixes.add(mid[:8].lower())
+        for raw_p in (rec.checkpoint_path, rec.weights_path):
+            if not raw_p:
+                continue
+            cp = canonical_checkpoint_path(raw_p)
+            if cp:
+                existing_paths.add(cp)
+            rel = adapter_rel_from_path(raw_p)
+            if rel:
+                existing_paths.add(rel)
+            pref = _adapter_prefix_from_path(raw_p)
+            if pref:
+                existing_prefixes.add(pref)
+
+    added = False
+    for mission in completed_missions:
+        if mission.id in existing_mission_ids or mission.id[:8].lower() in existing_prefixes:
+            continue
+        if _mission_deleted_from_registry(mission.id, getattr(mission, "updated_at", None)):
+            continue
+
+        raw_ckpt = (mission.last_checkpoint_path or "").strip() or _local_non_rl_checkpoint(mission.id)
+        if not raw_ckpt:
+            continue
+        if os.path.exists(raw_ckpt) and _deleted_from_registry(canonical_checkpoint_path(raw_ckpt) or raw_ckpt):
+            continue
+
+        rel = adapter_rel_from_path(raw_ckpt)
+        canon = canonical_checkpoint_path(raw_ckpt) if os.path.exists(raw_ckpt) else None
+        if (rel and rel in existing_paths) or (canon and canon in existing_paths):
+            continue
+
+        stored_path = rel if (rel and not os.path.exists(raw_ckpt)) else (canon or raw_ckpt)
+        domain = _domain_for_completed_mission(mission)
+        plan = mission.current_plan if isinstance(mission.current_plan, dict) else {}
+        metric_name = None
+        if isinstance(mission.target_metric, dict) and mission.target_metric:
+            metric_name = str(next(iter(mission.target_metric)))
+        metric_value = (
+            float(mission.best_metric_value)
+            if mission.best_metric_value not in (None, "")
+            else None
+        )
+
+        rec = ModelRecord(
+            name=_name_for_completed_mission(mission, domain),
+            domain=domain,
+            framework=_framework_for_task_type(mission.task_type or ""),
+            architecture=str(plan.get("learner_id") or mission.task_type or domain),
+            checkpoint_path=stored_path,
+            weights_path=stored_path,
+            best_metric_name=metric_name,
+            best_metric_value=metric_value,
+            is_champion=False,
+            extra_metadata={
+                "mission_id": mission.id,
+                "task_type": mission.task_type,
+                "recipe": plan.get("recipe"),
+                "auto_synced": True,
+            },
+        )
+        if getattr(mission, "updated_at", None) or getattr(mission, "created_at", None):
+            rec.created_at = getattr(mission, "updated_at", None) or mission.created_at
+        db.add(rec)
+        existing_mission_ids.add(mission.id)
+        existing_prefixes.add(mission.id[:8].lower())
+        if rel:
+            existing_paths.add(rel)
+        if canon:
+            existing_paths.add(canon)
+        added = True
+
+    if added:
+        try:
+            await db.commit()
+        except Exception as e:
+            logger.warning("Failed to commit completed-mission auto-sync: %s", e)
 
 
 async def _auto_sync_disk_checkpoints(db: AsyncSession) -> None:
@@ -400,6 +630,7 @@ async def list_model_records(
     db: AsyncSession = Depends(get_db),
 ):
     await _auto_sync_disk_checkpoints(db)
+    await _auto_sync_completed_missions(db)
     await _prune_orphan_model_records(db)
     await _prune_duplicate_model_records(db)
     q = select(ModelRecord)
@@ -449,7 +680,10 @@ async def delete_model_record(model_id: str, db: AsyncSession = Depends(get_db))
     if not record:
         raise HTTPException(status_code=404, detail="Model record not found")
     # Auto-sync re-registers checkpoints of live missions, so leave a marker it honors.
-    _mark_deleted_from_registry(record.checkpoint_path or record.weights_path)
+    _mark_deleted_from_registry(
+        record.checkpoint_path or record.weights_path,
+        mission_id=mission_id_from_model(record),
+    )
     await db.delete(record)
     await db.commit()
 
@@ -603,6 +837,7 @@ def _add_tournament_entry(
 @router.post("/tournament", response_model=TournamentResponse)
 async def run_tournament(payload: TournamentRequest, db: AsyncSession = Depends(get_db)):
     await _auto_sync_disk_checkpoints(db)
+    await _auto_sync_completed_missions(db)
     await _prune_orphan_model_records(db)
     await _prune_duplicate_model_records(db)
     entries: List[dict] = []

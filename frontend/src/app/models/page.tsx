@@ -1,13 +1,15 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { api, ModelRecord, TournamentResponse, TournamentEntry } from "@/lib/api";
 import { fmtTs, formatRelativeTime } from "@/lib/date";
 import { envIdFromDomain, isPlayableEnv } from "@/lib/playWs";
 
-const ENV_OPTIONS = [
+const ALL_ENV_ID = "__all__";
+
+const BASE_ENV_OPTIONS = [
   { id: "Snake-v0", label: "Snake-v0" },
   { id: "Tetris-v0", label: "Tetris-v0" },
   { id: "MultiTurnAgentGym-v0", label: "Agent Gym (Multi-Turn)" },
@@ -24,15 +26,76 @@ const ENV_OPTIONS = [
   { id: "nlp", label: "NLP / LM (LoRA)" },
 ];
 
+const DOMAIN_LABELS: Record<string, string> = {
+  star: "STaR (LoRA)",
+  rlcd: "RLCD (LoRA)",
+  agrpo: "Agent GRPO (LoRA)",
+  cpt: "CPT (LoRA)",
+  rpt: "RPT (LoRA)",
+  hstu: "HSTU (Recommender)",
+  embed: "Embedding",
+  rerank: "Reranker",
+  ml: "Classical ML",
+  prompt: "Prompt Edit",
+};
+
+const METRIC_RANKED_DOMAINS = new Set([
+  "routing",
+  "star",
+  "nlp",
+  "language",
+  "text",
+  "llm",
+  "rlcd",
+  "agrpo",
+  "cpt",
+  "rpt",
+  "hstu",
+  "embed",
+  "rerank",
+  "ml",
+  "prompt",
+]);
+
+const LORA_DOMAINS = new Set([
+  "routing",
+  "star",
+  "nlp",
+  "language",
+  "text",
+  "llm",
+  "rlcd",
+  "agrpo",
+  "cpt",
+  "rpt",
+]);
+
 function isLmArena(envId: string): boolean {
-  const d = envId.toLowerCase();
-  return d === "routing" || d === "nlp" || d.startsWith("nlp") || d.includes("routing");
+  const d = envId.toLowerCase().trim();
+  return METRIC_RANKED_DOMAINS.has(d) || d.startsWith("nlp") || d.includes("routing");
+}
+
+function isLoraDomain(domain: string): boolean {
+  const d = domain.toLowerCase().trim();
+  return LORA_DOMAINS.has(d) || d.startsWith("nlp") || d.includes("routing");
+}
+
+function modelMatchesEnv(m: ModelRecord, envId: string): boolean {
+  if (envId === ALL_ENV_ID) return true;
+  if (isLmArena(envId)) {
+    const d = m.domain.toLowerCase().trim();
+    const target = envId.toLowerCase().trim();
+    if (target === "routing") return d.includes("routing");
+    if (target === "nlp") return d.includes("nlp");
+    return d === target || d.includes(target);
+  }
+  return envIdFromDomain(m.domain) === envId;
 }
 
 export default function ModelsPage() {
   const router = useRouter();
   const [models, setModels] = useState<ModelRecord[]>([]);
-  const [selectedEnv, setSelectedEnv] = useState<string>("Snake-v0");
+  const [selectedEnv, setSelectedEnv] = useState<string>(ALL_ENV_ID);
   const [episodes, setEpisodes] = useState<number>(5);
   const [loading, setLoading] = useState<boolean>(true);
   const [tournamentRunning, setTournamentRunning] = useState<boolean>(false);
@@ -57,6 +120,7 @@ export default function ModelsPage() {
   }, []);
 
   const handleRunTournament = async () => {
+    if (selectedEnv === ALL_ENV_ID) return;
     try {
       setTournamentRunning(true);
       setTournamentError(null);
@@ -94,19 +158,39 @@ export default function ModelsPage() {
     }
   };
 
-  const modelMatchesEnv = (m: ModelRecord, envId: string) => {
-    if (isLmArena(envId)) {
-      const d = m.domain.toLowerCase();
-      if (envId === "routing") return d.includes("routing");
-      if (envId === "nlp") return d.includes("nlp");
-      return d.includes(envId.toLowerCase());
+  const envOptions = useMemo(() => {
+    const extras = new Map<string, string>();
+    for (const m of models) {
+      const covered = BASE_ENV_OPTIONS.some((opt) => modelMatchesEnv(m, opt.id));
+      if (!covered) {
+        const canonical = envIdFromDomain(m.domain).trim() || m.domain.trim();
+        const key = canonical.toLowerCase();
+        if (canonical && !extras.has(key)) {
+          extras.set(key, canonical);
+        }
+      }
     }
-    return envIdFromDomain(m.domain) === envId;
-  };
+    const extraOpts = Array.from(extras.values())
+      .sort((a, b) => a.localeCompare(b))
+      .map((id) => ({
+        id,
+        label: DOMAIN_LABELS[id.toLowerCase()] ?? id,
+      }));
+    const all = [
+      { id: ALL_ENV_ID, label: "All Models" },
+      ...BASE_ENV_OPTIONS,
+      ...extraOpts,
+    ];
+    return all.map((opt) => ({
+      ...opt,
+      count: models.filter((m) => modelMatchesEnv(m, opt.id)).length,
+    }));
+  }, [models]);
 
   const filteredModels = models.filter((m) => modelMatchesEnv(m, selectedEnv));
   const envLabel =
-    ENV_OPTIONS.find((e) => e.id === selectedEnv)?.label ?? selectedEnv;
+    envOptions.find((e) => e.id === selectedEnv)?.label ?? selectedEnv;
+  const isAllSelected = selectedEnv === ALL_ENV_ID;
 
   return (
     <div className="max-w-7xl mx-auto px-6 py-8 space-y-8">
@@ -132,16 +216,19 @@ export default function ModelsPage() {
               Tournament Head-to-Head Arena
             </h2>
             <p className="text-xs text-[#94a3b8] mt-0.5">
-              {isLmArena(selectedEnv)
-                ? "Rank LoRA adapters by registered suite metrics (pass_rate / eval_loss)."
+              {isAllSelected
+                ? "Select a specific environment or domain below to run a head-to-head tournament."
+                : isLmArena(selectedEnv)
+                ? "Rank adapters & models by registered suite metrics (pass_rate / reward_rate / eval_loss / hr_at_10)."
                 : "Simulate identical fixed environment seeds across candidate policies."}
             </p>
           </div>
           <button
             onClick={handleRunTournament}
-            disabled={tournamentRunning}
+            disabled={tournamentRunning || isAllSelected}
+            title={isAllSelected ? "Select a specific Target Environment to run a tournament" : undefined}
             className={`px-4 py-2 rounded text-xs font-semibold tracking-wider transition-all flex items-center gap-2 ${
-              tournamentRunning
+              tournamentRunning || isAllSelected
                 ? "bg-[#334155] text-[#94a3b8] cursor-not-allowed"
                 : "bg-[#14b8a6] hover:bg-[#0d9488] text-[#0f172a] shadow-lg shadow-[#14b8a6]/20"
             }`}
@@ -175,9 +262,9 @@ export default function ModelsPage() {
               }}
               className="w-full bg-[#0f172a] border border-[#334155] rounded px-3 py-2 text-xs text-[#e2e8f0] focus:outline-none focus:border-[#14b8a6]"
             >
-              {ENV_OPTIONS.map((env) => (
+              {envOptions.map((env) => (
                 <option key={env.id} value={env.id}>
-                  {env.label}
+                  {env.label} ({env.count})
                 </option>
               ))}
             </select>
@@ -185,11 +272,19 @@ export default function ModelsPage() {
 
           <div>
             <label className="block text-[11px] uppercase tracking-wider text-[#94a3b8] mb-1.5">
-              {isLmArena(selectedEnv) ? "Scoring" : "Evaluation Episodes (Fixed Seeds)"}
+              {isAllSelected
+                ? "Tournament Mode"
+                : isLmArena(selectedEnv)
+                ? "Scoring"
+                : "Evaluation Episodes (Fixed Seeds)"}
             </label>
-            {isLmArena(selectedEnv) ? (
+            {isAllSelected ? (
               <p className="text-xs text-[#64748b] pt-1">
-                One suite score per adapter from the registry (pass_rate×100 or 100/(1+eval_loss)).
+                Pick a specific environment or LM domain to enable tournament matching.
+              </p>
+            ) : isLmArena(selectedEnv) ? (
+              <p className="text-xs text-[#64748b] pt-1">
+                One suite score per model from the registry (pass_rate / reward_rate × 100 or 100/(1+eval_loss)).
               </p>
             ) : (
               <div className="flex items-center gap-2">
@@ -216,7 +311,9 @@ export default function ModelsPage() {
               Candidate Selection
             </label>
             <p className="text-xs text-[#64748b] pt-1">
-              {isLmArena(selectedEnv)
+              {isAllSelected
+                ? <>Showing all <code className="text-[#14b8a6] font-mono">{models.length}</code> registered checkpoints across every environment and domain.</>
+                : isLmArena(selectedEnv)
                 ? <>Auto-selects registry rows whose domain matches <code className="text-[#14b8a6] font-mono">{selectedEnv}</code> (Mini <code className="text-[#14b8a6] font-mono">adapters/</code> paths OK).</>
                 : <>Auto-discovers checkpoints in <code className="text-[#14b8a6] font-mono">data/missions/</code> and registry.</>}
             </p>
@@ -369,7 +466,9 @@ export default function ModelsPage() {
               Checkpoints
             </h2>
             <p className="text-xs text-[#94a3b8] mt-0.5">
-              Filtered by Target Environment · {envLabel}. Open a card to play that policy.
+              {isAllSelected
+                ? "Showing all registered models across every environment and domain. Open a card to play or infer."
+                : `Filtered by Target Environment · ${envLabel}. Open a card to play or infer.`}
             </p>
           </div>
           <span className="text-[11px] text-[#64748b] font-mono">
@@ -395,6 +494,11 @@ export default function ModelsPage() {
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
             {filteredModels.map((m) => {
               const playable = isPlayableEnv(envIdFromDomain(m.domain));
+              const actionLabel = playable
+                ? "Play →"
+                : isLoraDomain(m.domain)
+                ? "Infer →"
+                : "Inspect →";
               return (
                 <article
                   key={m.id}
@@ -430,7 +534,7 @@ export default function ModelsPage() {
                       </span>
                     </div>
                     <span className="text-[10px] text-[#64748b] shrink-0">
-                      {playable ? "Play →" : "Infer →"}
+                      {actionLabel}
                     </span>
                   </div>
                   <div className="mt-3 flex items-end justify-between gap-2">

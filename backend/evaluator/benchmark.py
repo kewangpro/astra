@@ -353,15 +353,34 @@ _PASS_RATE_METRICS = frozenset({
     "pass_rate_blended",
 })
 _RPT_REWARD_METRICS = frozenset({"reward_rate", "rpt_reward_rate"})
+_HSTU_METRICS = frozenset({"hr_at_10", "hr@10"})
 _LOSS_METRICS = frozenset({"eval_loss", "loss", "dpo_loss", "train_loss"})
+
+_METRIC_RANKED_DOMAINS = frozenset({
+    "routing",
+    "star",
+    "nlp",
+    "language",
+    "text",
+    "llm",
+    "rlcd",
+    "agrpo",
+    "cpt",
+    "rpt",
+    "hstu",
+    "embed",
+    "rerank",
+    "ml",
+    "prompt",
+})
 
 
 def is_lm_tournament_env(env_id: str) -> bool:
-    """True for routing / NLP / star arenas (not Gym env ids)."""
+    """True for non-Gym metric-ranked arenas (routing / NLP / STaR / RLCD / CPT / RPT / HSTU / ...)."""
     d = (env_id or "").lower().strip()
     if not d:
         return False
-    if d in ("routing", "star", "nlp", "language", "text", "llm"):
+    if d in _METRIC_RANKED_DOMAINS:
         return True
     if d.startswith("nlp"):
         return True
@@ -378,12 +397,14 @@ def lm_metric_to_score(
 ) -> tuple[float, str]:
     """Map a registry metric to a tournament score (higher is better).
 
-    Returns ``(score, suite_id)``. Pass-rate metrics → ×100; loss →
+    Returns ``(score, suite_id)``. Pass-rate / rate metrics → ×100; loss →
     ``100/(1+loss)``. Falls back to on-disk ``_nlp_loss_eval`` when needed.
     """
     name = (metric_name or "").strip().lower()
     if metric_value is not None and name in _RPT_REWARD_METRICS:
         return round(float(metric_value) * 100.0, 2), "rpt_prefix"
+    if metric_value is not None and name in _HSTU_METRICS:
+        return round(float(metric_value) * 100.0, 2), "hstu_hr10"
     if metric_value is not None and name in _PASS_RATE_METRICS:
         return round(float(metric_value) * 100.0, 2), "routing_bare"
     if metric_value is not None and name in _LOSS_METRICS:

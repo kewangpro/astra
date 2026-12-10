@@ -871,3 +871,181 @@ async def test_tournament_recrowns_from_rl_tournament_placeholder(tmp_path):
     assert rec1.is_champion is True
     assert rec1.extra_metadata["suite_id"] == "rubiks_cube"
     assert int(rec1.extra_metadata["suite_rev"]) == 1
+
+
+@pytest.mark.asyncio
+async def test_auto_sync_completed_missions_registers_lora_and_hstu_without_dups(tmp_path, monkeypatch):
+    from backend.config import settings
+    from backend.models.mission import Mission, MissionStatus
+    from backend.models.model_registry import ModelRecord
+    from backend.routers.registry import _auto_sync_completed_missions
+
+    monkeypatch.setattr(settings, "data_path", str(tmp_path))
+
+    # 1. Existing manually-registered STaR adapter matching mission prefix `2ad6130b`
+    existing = ModelRecord(
+        id="manual-star",
+        name="astra-gemma-3-12b-star-2ad6130b-iter1",
+        domain="star",
+        framework="mlx",
+        architecture="mlx_star",
+        checkpoint_path="/Users/kewang/finetune/adapters/astra_2ad6130b_iter1/best",
+        weights_path="/Users/kewang/finetune/adapters/astra_2ad6130b_iter1/best",
+        best_metric_name="pass_rate",
+        best_metric_value=0.87,
+        is_champion=False,
+    )
+
+    m_star_dup = Mission(
+        id="2ad6130b-aaaa-bbbb-cccc-dddddddddddd",
+        goal="STaR routing run",
+        task_type="star",
+        status=MissionStatus.COMPLETED,
+        target_metric={"pass_rate": 0.85},
+        best_metric_value=0.87,
+        last_checkpoint_path="adapters/astra_2ad6130b_iter1/best",
+        current_plan={"recipe": "ensemble_star_v1", "learner_id": "mlx_star"},
+    )
+    m_rlcd = Mission(
+        id="dbdf532b-aaaa-bbbb-cccc-dddddddddddd",
+        goal="use_case: ensemble — RLCD focus",
+        task_type="rlcd",
+        status=MissionStatus.COMPLETED,
+        target_metric={"pass_rate": 0.58},
+        best_metric_value=0.929,
+        last_checkpoint_path="adapters/astra_dbdf532b_iter0/best",
+        current_plan={"recipe": "ensemble_rlcd_focus_c7_v1", "learner_id": "mlx_rlcd"},
+    )
+    m_hstu = Mission(
+        id="a75a2ee0-aaaa-bbbb-cccc-dddddddddddd",
+        goal="Train HSTU on MovieLens-1M",
+        task_type="hstu",
+        status=MissionStatus.COMPLETED,
+        target_metric={"hr_at_10": 0.05},
+        best_metric_value=0.106,
+        last_checkpoint_path=None,
+        current_plan={"recipe": "hstu_ml1m_v1"},
+    )
+    hstu_ckpt = tmp_path / "missions" / m_hstu.id / "checkpoints" / "best.pt"
+    hstu_ckpt.parent.mkdir(parents=True)
+    hstu_ckpt.write_bytes(b"pt")
+
+    m_routing_grpo = Mission(
+        id="92cceff0-aaaa-bbbb-cccc-dddddddddddd",
+        goal="12B planner GRPO routing warm-start",
+        task_type="grpo",
+        status=MissionStatus.COMPLETED,
+        target_metric={"pass_rate": 0.86},
+        best_metric_value=0.896,
+        last_checkpoint_path="adapters/astra_92cceff0_iter1/best",
+        current_plan={"recipe": "ensemble_grpo_190_v1", "learner_id": "mlx_grpo_routing"},
+    )
+    m_cpt = Mission(
+        id="c0112233-aaaa-bbbb-cccc-dddddddddddd",
+        goal="Continued pretraining on WikiText-2",
+        task_type="cpt",
+        status=MissionStatus.COMPLETED,
+        target_metric={"eval_loss": 2.5},
+        best_metric_value=2.1,
+        last_checkpoint_path="adapters/astra_c0112233_iter0/best",
+        current_plan={"recipe": "cpt_wikitext_v1", "learner_id": "mlx_cpt"},
+    )
+
+    added_records = []
+    db = AsyncMock()
+    db.add = MagicMock(side_effect=added_records.append)
+    db.commit = AsyncMock()
+
+    call_idx = {"n": 0}
+
+    def _exec(_stmt):
+        res = MagicMock()
+        sc = MagicMock()
+        if call_idx["n"] == 0:
+            sc.all = MagicMock(return_value=[m_star_dup, m_rlcd, m_hstu, m_routing_grpo, m_cpt])
+        else:
+            sc.all = MagicMock(return_value=[existing])
+        call_idx["n"] += 1
+        res.scalars = MagicMock(return_value=sc)
+        return res
+
+    db.execute = AsyncMock(side_effect=_exec)
+    await _auto_sync_completed_missions(db)
+
+    by_domain = {r.domain: r for r in added_records}
+    assert set(by_domain.keys()) == {"rlcd", "hstu", "routing", "cpt"}
+    assert by_domain["rlcd"].name == "ensemble_rlcd_focus_c7_v1 (dbdf532b)"
+    assert by_domain["rlcd"].checkpoint_path == "adapters/astra_dbdf532b_iter0/best"
+    assert by_domain["rlcd"].best_metric_name == "pass_rate"
+    assert by_domain["hstu"].checkpoint_path == str(hstu_ckpt.resolve())
+    assert by_domain["hstu"].framework == "torch"
+    assert by_domain["routing"].best_metric_value == pytest.approx(0.896)
+    assert by_domain["cpt"].best_metric_name == "eval_loss"
+    db.commit.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_delete_remote_mission_model_sets_marker_and_blocks_resync(tmp_path, monkeypatch):
+    from backend.config import settings
+    from backend.models.mission import Mission, MissionStatus
+    from backend.models.model_registry import ModelRecord
+    from backend.routers import registry
+
+    monkeypatch.setattr(settings, "data_path", str(tmp_path))
+    mid = "dbdf532b-1111-2222-3333-444444444444"
+    rec = ModelRecord(
+        id="m-remote",
+        name="ensemble_rlcd_focus_c7_v1 (dbdf532b)",
+        domain="rlcd",
+        checkpoint_path="adapters/astra_dbdf532b_iter0/best",
+        weights_path="adapters/astra_dbdf532b_iter0/best",
+        extra_metadata={"mission_id": mid},
+    )
+    del_db = AsyncMock()
+    del_db.get = AsyncMock(return_value=rec)
+    await registry.delete_model_record("m-remote", db=del_db)
+    del_db.delete.assert_awaited_once_with(rec)
+
+    marker = tmp_path / "missions" / mid / registry._DELETED_SUFFIX
+    assert marker.exists()
+
+    m_rlcd = Mission(
+        id=mid,
+        goal="RLCD focus",
+        task_type="rlcd",
+        status=MissionStatus.COMPLETED,
+        target_metric={"pass_rate": 0.58},
+        best_metric_value=0.929,
+        last_checkpoint_path="adapters/astra_dbdf532b_iter0/best",
+        current_plan={"recipe": "ensemble_rlcd_focus_c7_v1"},
+    )
+    added = []
+    sync_db = AsyncMock()
+    sync_db.add = MagicMock(side_effect=added.append)
+    idx = {"n": 0}
+
+    def _exec(_stmt):
+        res = MagicMock()
+        sc = MagicMock()
+        sc.all = MagicMock(return_value=[m_rlcd] if idx["n"] == 0 else [])
+        idx["n"] += 1
+        res.scalars = MagicMock(return_value=sc)
+        return res
+
+    sync_db.execute = AsyncMock(side_effect=_exec)
+    await registry._auto_sync_completed_missions(sync_db)
+    assert added == []
+
+
+def test_is_lm_tournament_env_and_hstu_metric_score():
+    from backend.evaluator.benchmark import is_lm_tournament_env, lm_metric_to_score
+
+    for dom in ("routing", "nlp", "NLP-1B", "star", "rlcd", "agrpo", "cpt", "rpt", "hstu", "embed", "rerank", "ml", "prompt"):
+        assert is_lm_tournament_env(dom), f"expected metric-ranked arena for {dom}"
+    assert not is_lm_tournament_env("Snake-v0")
+    assert not is_lm_tournament_env("RubiksCube-v0")
+
+    score, suite_id = lm_metric_to_score("hr_at_10", 0.1066)
+    assert score == 10.66
+    assert suite_id == "hstu_hr10"
+
