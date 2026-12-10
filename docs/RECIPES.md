@@ -91,7 +91,7 @@ Recipes **without** a default mapping are reached by name: `rubiks_ppo_deep_v1`,
 | `env_kwargs` | Plan values win. Recipe values fill keys the plan did not set. |
 | RL `hyperparameters` | Recipe values fill keys the plan did not set, but only when the recipe's `algorithm` matches the plan. A mismatch falls back to SB3 defaults. |
 | `trainer_type` | The plan's value wins. If the plan has none, the recipe's value is injected by the state machine. |
-| LM task types (`dpo`, `grpo`, `agrpo`, `distill`, `rft`, `opd`, `rlcd`, `prompt`, `star`, `rpt`, `cpt`, `embed`, `rerank`, `hstu`) | The recipe is **authoritative**. Recipe-dispatched single-stage finetunes seed YAML HPs + `learner_id`/`gym_id` at create and skip Lead Agent HP invention on iteration 0; pivots may only override a small per-task safelist (`_FINETUNE_PIVOT_RANGES_BY_TASK`). |
+| LM task types (`dpo`, `grpo`, `agrpo`, `distill`, `rft`, `opd`, `rlcd`, `prompt`, `star`, `rpt`, `cpt`, `embed`, `rerank`, `hstu`) | The recipe is **authoritative**. Recipe-dispatched single-stage finetunes seed YAML HPs + `learner_id`/`gym_id` at create and skip Lead Agent HP invention on iteration 0; pivots may only override a small per-task safelist (`_FINETUNE_PIVOT_RANGES_BY_TASK`), and values matching the recipe's own YAML (e.g. smoke `iters: 1`) are never clamped up to pivot floors. |
 | `sft`, `mlx_lora` | Recipe values act as defaults; the plan can override them. |
 
 ---

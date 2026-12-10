@@ -34,12 +34,23 @@ sync collect-then-train and latency-bound. **Next win:** overlap next-group
 generation with the update, or packed multi-trajectory batches — single-machine
 first, no Ray required.
 
-**P0 — agentic / multi-turn fidelity.** Peers race on TITO, R3, prefix reuse, and
-server-owned tokenization. `agrpo` scores trajectories but lacks a peer-grade
-episode schema and token-accurate credit for long tool traces. **Next win:**
-document and export AgentGym / `routing_prompt` trajectories
-(messages / tool calls / turn rewards) before wrapping an external verl/NeMo
-worker.
+**P0 — agentic / multi-turn fidelity & G-RFT synthesis.** Peers race on TITO, R3,
+prefix reuse, and server-owned tokenization. `agrpo` still lacks token-accurate
+credit for long tool traces. For offline multi-turn synthesis, **G-RFT**
+(arXiv:2612.14636 — cross-trajectory fact graph + advantage-weighted action
+entropy + frozen-generator prefix continuation before offline SFT; ~1.9× verified
+trajectories at matched cost, Qwen3-8B 25.38→27.42, 14B 36.06→38.65) fits Mini
+24 GB better than sync online `agrpo` because training stays offline SFT and the
+frozen generator needs no token logprobs. **Remaining unimplemented work** (on top
+of the shipped `astradata/trajectories.py` + deterministic `astradata/grft.py`
+prototype in [IMPLEMENT.md](IMPLEMENT.md)):
+- Wire `train_grpo_traj` (`agrpo`) to emit the canonical trajectory JSONL schema
+  and add token-accurate turn credit.
+- Add an optional LLM semantic fact-extractor / state aligner for unstructured
+  web-search observations (beyond deterministic structured tool facts).
+- Add a live frozen-generator (`mlx` | `openai` rollout backend) G-RFT harvest
+  runner + recipe feeding `AstraTune` SFT (`ce_loop` / `mlx_sft`) for long-horizon
+  multi-step tool/search workflows (skip for single-turn routing/QU/RLCD).
 
 **P1 — rollout depth.** `mlx|openai` is enough to A/B a remote vLLM URL; peers
 colocate generation (weight sync, prefix cache, continuous batching). **Gap:**
@@ -73,7 +84,7 @@ numbers.
 
 | Horizon | Work | Borrow from |
 |---|---|---|
-| **Next** | Trajectory schema + async group overlap for `agrpo` | NeMo-Gym / async GRPO / TITO ideas |
+| **Next** | Async group overlap + token-accurate turn credit for `agrpo`; live frozen-generator G-RFT harvest runner + LLM fact aligner feeding `AstraTune` SFT | NeMo-Gym / async GRPO / TITO; G-RFT (arXiv:2612.14636) |
 | **Later** | Optional `cuda_grpo_verl` remote worker | verl as engine, ASTRA as orchestrator |
 
 ---

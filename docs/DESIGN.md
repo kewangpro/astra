@@ -127,7 +127,7 @@ flowchart LR
 
 | Layer | Role on the flywheel |
 |---|---|
-| **AstraData** | Fuel + FailSlice bank (`dataset_id@rev`) |
+| **AstraData** | Fuel + FailSlice bank (`dataset_id@rev`) + multi-turn trajectory schema & G-RFT fact-graph harvester (`trajectories.py`, `grft.py`) |
 | **Train** | AstraGym × AstraRL, AstraTune, AstraPreTrain (CPT offline CE, RPT online prefix GRPO), or Neither (`hstu` / `embed` / …) |
 | **AstraEval** | Truth: `suite.run(ckpt) → {primary, case_ids}`, ceilings, `tournament_seed`; HSTU / routing / Gym (`GymSuite`) |
 | **Orchestrator** | Stamps `dataset_*` / `suite_*`, suite gate, FailSlice → optional `focus_cases` |

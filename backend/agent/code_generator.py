@@ -2933,7 +2933,11 @@ _FINETUNE_PIVOT_RANGES_BY_TASK = {
 
 
 def _clamp_finetune_pivot_hp(
-    task_type: str, plan_hp: dict, *, empty_rationale: bool = False,
+    task_type: str,
+    plan_hp: dict,
+    *,
+    empty_rationale: bool = False,
+    recipe_hp: Optional[dict] = None,
 ) -> dict:
     """Clamp the small safelist of pivot keys valid for this finetune-remote task
     type; silently drop everything else.
@@ -2941,6 +2945,8 @@ def _clamp_finetune_pivot_hp(
     When ``empty_rationale`` is set (Choice-facing RLCD), return {} — sampling
     diversity levers would break the M=1 empty-rationale contract that matches
     live readout, and they do not move held-out pass_rate (2235f69e / 70791e17).
+    When a plan value equals the recipe's own declared value (e.g. smoke recipe
+    ``iters: 1`` below the pivot floor ``50``), preserve the recipe value as-is.
     """
     ranges = _FINETUNE_PIVOT_RANGES_BY_TASK.get(task_type, {})
     if task_type == "rlcd" and empty_rationale:
@@ -2953,6 +2959,12 @@ def _clamp_finetune_pivot_hp(
             v = type(lo)(plan_hp[k])
         except (TypeError, ValueError):
             continue
+        if recipe_hp and k in recipe_hp:
+            try:
+                if v == type(lo)(recipe_hp[k]):
+                    continue
+            except (TypeError, ValueError):
+                pass
         clamped[k] = max(lo, min(hi, v))
     return clamped
 
@@ -3102,6 +3114,7 @@ def _resolve_hyperparams(
         hp.update(_clamp_finetune_pivot_hp(
             task_type, plan_hp,
             empty_rationale=bool(recipe_hp.get("empty_rationale")),
+            recipe_hp=recipe_hp,
         ))
         # Product plugin binds at mission create / Lead Agent plan — not recipe HP.
         # Plan use_case wins; strip stale recipe-stamped use_case when plan omits it

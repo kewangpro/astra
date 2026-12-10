@@ -187,7 +187,7 @@ Shipped. Fuel → train → truth → FailSlice → fuel is closed in-platform; 
 
 | Package | Contract | First vertical |
 |---|---|---|
-| `astradata/` | `dataset_id@rev` registry, hash freeze, FailSlice bank, pretrain corpus materializer | `hstu_ml1m@1`, `rpt_gsm8k@1`, `cpt_wikitext@1`, `pretrain_local` |
+| `astradata/` | `dataset_id@rev` registry, hash freeze, FailSlice bank, pretrain corpus materializer, multi-turn trajectory schema & G-RFT harvester | `hstu_ml1m@1`, `rpt_gsm8k@1`, `cpt_wikitext@1`, `pretrain_local`, `trajectories.py` / `grft.py` |
 | `astraeval/` | `suite.run(ckpt) → primary + case_ids`, ceilings, tournament seeds | `hstu_hr10@1`, `routing_bare@1`, Gym `GymSuite` (`snake`, `tetris`, `game2048`, `rubiks_cube`, MinAtar / Pac-Man / `agent_gym`) |
 
 **Orchestrator wiring.** Missions stamp `dataset_*` / `suite_*` from recipes. Create rejects over-suite-ceiling targets. Post-train: HSTU, routing, and stamped **Gym** recipes (`snake`, `tetris`, `game2048`, `rubiks_cube`, MinAtar / Pac-Man / `agent_gym`) use authoritative AstraEval suites; FailSlice lands in AstraData; Ensemble follow-ons inject `focus_cases` from the latest slice (same `suite_id@rev`). Gym suite eval uses seeds `1000 + ep`; **Gym** tournament seeds = `astraeval.tournament_seed` (`2000 + ep`) and stamp the env suite_id (not `rl_tournament`); champions record `suite_id` + `suite_rev`. **LoRA** arenas stamp `suite_id` `routing_bare` / `nlp_loss` / `rpt_prefix` from registry-metric ranking (not live suite re-runs).

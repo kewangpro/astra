@@ -219,3 +219,14 @@ def test_cpt_cli_falls_back_to_platform_parser_when_plugin_rejects_cpt(monkeypat
     assert captured["args"].iters == 2
     assert captured["args"].pack_sequences is True
     assert captured["args"].use_case == ""
+
+
+def test_cpt_smoke_iters_not_clamped_up_to_pivot_floor():
+    """Recipe-seeded plan_hp matching recipe YAML (iters=1) must not be clamped up to 50."""
+    from backend.agent.code_generator import _resolve_hyperparams
+
+    hp = _resolve_hyperparams("cpt_smoke_v1", {"iters": 1})
+    assert hp["iters"] == 1
+    # Explicit out-of-range pivot override (not matching recipe YAML) still clamps.
+    hp_pivoted = _resolve_hyperparams("cpt_smoke_v1", {"iters": 10})
+    assert hp_pivoted["iters"] == 50
