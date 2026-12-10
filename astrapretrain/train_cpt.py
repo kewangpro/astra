@@ -147,6 +147,16 @@ def pack_text_rows(
     return packed
 
 
+def _resolve_resume_adapter_file(adapter: Any) -> str | None:
+    """Resolve a directory (``.../best``) or ``.safetensors`` path for ``mlx_lm.lora``."""
+    raw = str(adapter or "").strip()
+    if not raw or raw in ("None", "none"):
+        return None
+    from astratune.lora_io import resolve_adapter_weights_path
+
+    return str(resolve_adapter_weights_path(raw))
+
+
 def build_cpt_lora_args(args: Any, data_dir: str, batch_size: int) -> argparse.Namespace:
     """mlx_lm.lora namespace. Loss covers the whole document."""
     return argparse.Namespace(
@@ -177,7 +187,7 @@ def build_cpt_lora_args(args: Any, data_dir: str, batch_size: int) -> argparse.N
             "dropout": float(args.lora_dropout),
         },
         mask_prompt=False,
-        resume_adapter_file=getattr(args, "adapter", None) or None,
+        resume_adapter_file=_resolve_resume_adapter_file(getattr(args, "adapter", None)),
         test_batches=1,
         config=None,
         report_to=None,

@@ -74,7 +74,7 @@ Manual ML training is repetitive and error-prone. Engineers often spend hours:
 - Resource constraints (CPU/GPU/RAM) are enforced at the sandbox level to prevent runaway processes.
 
 ### 4.9. Training Recipes & Crystallization
-- **Recipe Generation**: Upon achieving a goal, ASTRA "crystallizes" the successful strategy into a **Training Recipe** (a package containing the optimized hyperparameters, reward/loss logic, curriculum phases, and model architecture). Fine-tuning task types (`dpo`/`grpo`) are excluded — their training dispatch always loads a fixed canonical recipe, so a per-mission crystallized recipe would be dead weight.
+- **Recipe Generation**: Upon achieving a goal, ASTRA can "crystallize" the successful strategy into a **Training Recipe** (`auto_crystallize` defaults to off; manual crystallization is available via `POST /recipes/crystallize/{mission_id}`). Fixed-recipe LM, pretraining, retrieval, and recommender task types (`dpo`, `grpo`, `agrpo`, `distill`, `rft`, `opd`, `rlcd`, `prompt`, `sft`, `post-training`, `star`, `rpt`, `cpt`, `embed`, `rerank`, `hstu`) are excluded — their dispatch loads canonical recipes, so per-mission crystallized copies would be orphaned dead weight.
 - **Strategy Sharing**: Recipes are stored in a global library, allowing ASTRA to "warm-start" new, similar goals by retrieving and adapting existing recipes.
 - **Recipe Evolution**: ASTRA can treat a recipe as a "DNA" strand, mutating and improving it across different training runs to discover universal "Golden Recipes" for specific domains (e.g., "The Golden Snake Recipe").
 
@@ -139,7 +139,7 @@ Manual ML training is repetitive and error-prone. Engineers often spend hours:
 - Multi-stage post-training pipeline connecting SFT syntax learning directly to DPO preference alignment across discrete mission stages.
 - **LoRA Auto-Detection**: Standalone trainers dynamically detect LoRA rank, scale, dropout, and layer count from `adapter_config.json` inside warm-start adapter checkpoints.
 - **Accelerated Preference Optimization**: Support for `--load-pairs` to bypass redundant on-policy pair generation and directly optimize against verified contrastive datasets.
-- **NLP / routing Model Registry arenas**: metric leaderboards from registered `pass_rate` / `eval_loss` (and automatic champion crowning per domain), not live pairwise generation.
+- **NLP / routing Model Registry arenas**: metric leaderboards from registered `pass_rate` / `eval_loss` / `reward_rate` (`routing_bare` / `nlp_loss` / `rpt_prefix`, with automatic champion crowning per domain), not live pairwise generation.
 
 ### 4.21. Pure Routing Post-Training & Recipe Hyperparameter Enforcement
 - **Pure Routing Demonstrations**: Specialized dataset architecture (`data_routing`) standardizing on compact `conductor_min.md` prompt headers (~175 tokens) and verified routing schema plans, preventing prompt overflow and token truncation.
@@ -155,7 +155,7 @@ Manual ML training is repetitive and error-prone. Engineers often spend hours:
 - Fuel is raw `{"text"}` JSONL. Documents are tokenized with `add_special_tokens=False` and sliced strictly at token boundaries, with optional proxy top-$K$ Shannon entropy filtering (`entropy_filter.py`) to focus rollouts on high-uncertainty tokens. For each prefix, the trainer samples a group of `<think>...</think>` + `<prediction>...</prediction>` traces (preserving BPE leading spaces). Reward is 1 only when the predicted continuation is an exact byte-level token-boundary prefix of the ground-truth text; otherwise 0. Updates use within-group GRPO (`collect_group` with `baseline_mode="group_mean"` + `grpo_loss_single` + DAPO clip-higher), per-completion `nn.value_and_grad` accumulation, gradient clipping, and regression-safe `best/` checkpointing seeded from step-0 baseline eval. Flat groups are skipped.
 - Goal metric is held-out **reward rate**, read from `Reward rate: p% (n/total)`, and scored in LM tournaments under `suite_id="rpt_prefix"`. Routing `bare_eval` and SFT `eval_loss` are not this worker's gate.
 - Platform recipes: `recipes/rpt_smoke_v1.yaml` (two generations, 32-token completions, trivial `reward_rate` target, packaged `astrapretrain/data/rpt_smoke.jsonl`) and `recipes/rpt_reasoning_v1.yaml` (entropy-filtered continued RPT on `DeepSeek-R1-Distill-Qwen-1.5B-4bit`, fueled by AstraData `rpt_gsm8k@1`, $G=4$, `max_tokens=256`, DAPO clip-higher `[0.2, 0.28]`). Corpus path resolution is strict (missing custom paths raise `FileNotFoundError` instead of silently falling back to smoke fixtures).
-- CPT (`cpt` / `mlx_cpt`) is the offline sibling: full-sequence cross-entropy on the same `{"text"}` corpus shape with optional sequence chunking/packing (`--pack-sequences`) and lowest-`Val loss` checkpoint selection for `best/`. The goal metric is held-out `eval_loss`. Platform smoke: `recipes/cpt_smoke_v1.yaml`. Chat prompt/completion fitting stays on SFT.
+- CPT (`cpt` / `mlx_cpt`) is the offline sibling: full-sequence cross-entropy on the same `{"text"}` corpus shape with optional sequence chunking/packing (`--pack-sequences`) and lowest-`Val loss` checkpoint selection for `best/`. The goal metric is held-out `eval_loss`. Platform recipes: `recipes/cpt_smoke_v1.yaml` and `recipes/cpt_wikitext_v1.yaml` (`cpt_wikitext@1`). Chat prompt/completion fitting stays on SFT.
 
 ## 5. User Experience & Autonomy Model
 
@@ -174,12 +174,10 @@ Once the goal is set, ASTRA enters a recursive loop:
 5. **Iterate**: If the goal isn't met, ASTRA self-corrects and repeats from Step 1.
 
 ### 5.3. Security & Approval Gates
-To balance autonomy with safety, ASTRA implements a **Graduated Autonomy** system:
-- **Mandatory Approval**: Irreversible or high-risk actions (e.g., accessing external APIs, deploying to production) require user confirmation.
-- **Configurable Gates**: Users can set "Approval Flags" for:
-  - **Code Generation**: Reviewing scripts before execution.
-  - **Resource Usage**: Approving training runs that exceed a specific cost/time budget.
-- **Silent Mode**: In **Supervised** mode only, once a specific sub-task strategy is "trusted" (high success rate in previous iterations), ASTRA can bypass approval gates for that sub-task automatically. Silent Mode does not apply in Guided mode (all gates remain active) and is redundant in Full Autonomy mode (all gates are already suppressed by user choice). See DESIGN §4.2 for the full gate-priority model.
+To balance autonomy with safety, ASTRA implements a **Graduated Autonomy** model with one live gate today — **execute code** — across three autonomy modes (resource and deploy approval gates exist in the schema but are not enforced in the loop; see [DESIGN.md §4](DESIGN.md#4-security-and-autonomy)):
+- **Guided**: Always requires a human decision (UI approve or explicit auto-approve click) before running generated scripts.
+- **Supervised** (default): Static checks auto-approve localhost telemetry and block obvious danger; ambiguous scripts go to an LLM safety classifier, then escalate to a human if needed.
+- **Full Autonomy**: No execute-code gate; scripts run automatically.
 
 ---
 
@@ -206,7 +204,7 @@ Shipped workers: **CPT** (`task_type: cpt`, `learner_id: mlx_cpt`) and **RPT** (
 |---|---|
 | `astrapretrain/` | `python -m astrapretrain.cli` with command `cpt` or `rpt`; `make("mlx_cpt")` or `make("mlx_rpt")` with `use_execv=True` |
 | CPT update | `mlx_lm.lora` on `{"text"}` with `mask_prompt` false, optional `--pack-sequences`, and lowest-`Val loss` `best/` selection |
-| CPT goal | Held-out `eval_loss` from `Iter N: Val loss`. Smoke: `recipes/cpt_smoke_v1.yaml` |
+| CPT goal | Held-out `eval_loss` from `Iter N: Val loss`. Recipes: `recipes/cpt_smoke_v1.yaml`, `recipes/cpt_wikitext_v1.yaml` |
 | RPT update | Token-boundary prefix slicing + optional top-$K$ entropy filtering (`entropy_filter.py`); `collect_group` (`baseline_mode="group_mean"`) + per-completion `nn.value_and_grad(model, grpo_loss_single)` + DAPO clip-higher + grad clipping; exact byte token-boundary reward; flat groups skipped; regression-safe `best/` |
 | RPT goal | Held-out `reward_rate` from `Reward rate: p% (n/total)` (`suite_id="rpt_prefix"`). Recipes: `recipes/rpt_smoke_v1.yaml`, `recipes/rpt_reasoning_v1.yaml` |
 

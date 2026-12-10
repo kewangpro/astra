@@ -2671,6 +2671,7 @@ _ENV_RECIPE: dict = {
     "rpt_reasoning_v1": "rpt_reasoning_v1.yaml",
     "cpt": "cpt_smoke_v1.yaml",
     "cpt_smoke_v1": "cpt_smoke_v1.yaml",
+    "cpt_wikitext_v1": "cpt_wikitext_v1.yaml",
 }
 
 # Product-neutral stem suffixes for default_recipe_for_task (no product name).

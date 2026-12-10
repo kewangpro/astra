@@ -123,17 +123,23 @@ def main(argv: list[str] | None = None) -> None:
         ensure_workspace_on_path(workspace)
 
     use_case = (known.use_case or os.environ.get("ASTRA_USE_CASE") or "").strip()
+    args = None
     if use_case:
         plugin = load_use_case(use_case)
         parse = getattr(plugin, "parse_args", None)
         if not callable(parse):
             raise SystemExit(f"use-case {use_case!r} has no parse_args")
-        args = parse(known.command, rest)
-        args.use_case = use_case
-        args.workspace = workspace
-        if not getattr(args, "finetune_dir", None):
-            args.finetune_dir = workspace
-    else:
+        try:
+            args = parse(known.command, rest)
+        except (KeyError, ValueError):
+            # Product plugin does not customize cpt/rpt — fall back to platform parser.
+            args = None
+        if args is not None:
+            args.use_case = use_case
+            args.workspace = workspace
+            if not getattr(args, "finetune_dir", None):
+                args.finetune_dir = workspace
+    if args is None:
         if known.command == "cpt":
             args = cpt_parse_args(rest)
         else:

@@ -8,17 +8,17 @@ This document outlines the architectural implementation roadmap for `ASTRA` in *
 |---|---|---|---|---|
 | **Epoch 1: Core Autonomous Engine & Resilience** | End-to-end loop, GAN critique, self-healing codegen, escalating pivots, regression rollback, vector memory, crash-isolated MLX inference | 1–16, 132 | 17 | ✅ |
 | **Epoch 2: High-Throughput RL & Lookahead** | Snake/Tetris Gym envs, lookahead DQN/PPO/A2C, flood-fill features, curriculum | 17–24, 31–32 | 10 | ✅ |
-| **Epoch 3: Distributed Post-Training Foundation** | SSH Mini, DPO/GRPO, Nodes HUD, checkpoint chaining, convergence/ceiling guards | 25–41 | 17 | ✅ |
-| **Epoch 4: Distill / RFT / Prompt & Mission Product** | Distill, RFT, prompt tasks; Kanban/completed archive; eval & loop harden | 42–50, 67–73, 75–77, 82 | 19 | ✅ |
+| **Epoch 3: Distributed Post-Training Foundation** | SSH Mini, DPO/GRPO, Nodes HUD, checkpoint chaining, convergence/ceiling guards | 25–30, 33–41 | 15 | ✅ |
+| **Epoch 4: Distill / RFT / Prompt & Mission Product** | Distill, RFT, prompt tasks; Kanban/completed archive; eval & loop harden; recipe `task_type` authority | 42–50, 67–73, 75–77, 82, 140 | 21 | ✅ |
 | **Epoch 5: Arcade Suite & Live Play** | MinAtar suite, Grid Pac-Man, 2048, Rubik's Cube (engine fix, gated PPO, value net + beam search), play-on-models, policy auditor, `gym.make` pin | 51–54, 65, 74, 79, 81, 83–85, 131, 133–134, 136 | 15 | ✅ |
-| **Epoch 6: Registry, Multi-Stage FT & STaR** | Model registry & tournaments; SFT→DPO→GRPO conductor; STaR; recipe lineage polish; Gym display-name hygiene; tie-safe crowning + env-filtered Models UI; AstraEval Gym migration | 55–63, 66, 78, 80, 86, 135, 137, 142 | 16 | ✅ |
+| **Epoch 6: Registry, Multi-Stage FT & STaR** | Model registry & tournaments; SFT→DPO→GRPO conductor; STaR; recipe lineage polish; Gym display-name hygiene; tie-safe crowning + env-filtered Models UI | 55–63, 66, 78, 80, 86, 135, 137 | 15 | ✅ |
 | **Epoch 7: AgentGym & Agentic RL** | MultiTurnAgentGym PPO env; AgentGym harden; Agent GRPO (`agrpo`) + e2e stubs | 64, 98–100 | 4 | ✅ |
 | **Epoch 8: OPD, Focused RFT & Calibrated Decisions** | OPD; focused RFT lineage; RLCD; decision foundation → product `c7b78` | 87–97 | 11 | ✅ |
-| **Epoch 9: AstraGym + AstraRL** | Gym-coupled RL split; MLX facade + DAPO-lite; platform GRPO runtime extracted from product trees | 101–113 | 13 | ✅ |
-| **Epoch 10: AstraTune** | Offline LM platform sibling; LoRA I/O + SFT/DPO math; canned facades; pip-only Mini; product-neutral packs; HUD metric accuracy; flywheel event stream | 114–122, 124–125 | 11 | ✅ |
+| **Epoch 9: AstraGym + AstraRL** | Gym-coupled RL split; MLX facade + DAPO-lite; platform GRPO runtime extracted from product trees; GRPO resume cursor; `mlx_grpo_generic`, Schulman k3 KL, recipe-authoritative finetune planning | 101–113, 138, 141 | 15 | ✅ |
+| **Epoch 10: AstraTune** | Offline LM platform sibling; LoRA I/O + SFT/DPO math; canned facades; pip-only Mini; product-neutral packs; HUD metric accuracy; flywheel & sandbox.log event stream; STaR `StarHooks` | 114–122, 124–128 | 14 | ✅ |
 | **Epoch 11: Complete flywheel** | AstraData + AstraEval; suite gate; FailSlice → focus_cases; Eval-owned tournament seeds; Gym suites (Phase 142) + docs accuracy (143) | 123, 142–143 | 3 | ✅ |
 | **Epoch 12: LoRA Champion UX** | Mini prompt infer on `/models/{id}`; LM tournament arenas (`routing` / `nlp`); operator logging | 129 | 1 | ✅ |
-| **Epoch 13: AstraPreTrain** | Continued pre-training: CPT (`mlx_cpt`, `eval_loss`, packing + best val-loss) and RPT (`mlx_rpt`, entropy-filtered prefix GRPO, `reward_rate`); recipes `cpt_smoke_v1` / `rpt_smoke_v1` / `rpt_reasoning_v1` | 130, 139 | 2 | ✅ |
+| **Epoch 13: AstraPreTrain** | Continued pre-training: CPT (`mlx_cpt`, `eval_loss`, packing + best val-loss) and RPT (`mlx_rpt`, entropy-filtered prefix GRPO, `reward_rate`); recipes `cpt_smoke_v1` / `cpt_wikitext_v1` / `rpt_smoke_v1` / `rpt_reasoning_v1` | 130, 139, 144 | 3 | ✅ |
 
 Epochs 7, 9, 10, 11, 12, and 13 are intentionally shorter **architecture / product-surface** milestones; Epochs 3–6 absorb the former “continuity” band.
 
@@ -71,7 +71,7 @@ Living detail for DESIGN §2.5. Phase history below may still cite pre-cutover p
 
 | Continued pre-training `task_type` | AstraPreTrain `learner_id` | Goal metric |
 |---|---|---|
-| `cpt` | `mlx_cpt` | held-out `eval_loss` (full-sequence CE, optional packing, lowest-`Val loss` `best/`). Routing `bare_eval` is not the gate. Smoke: `cpt_smoke_v1`. |
+| `cpt` | `mlx_cpt` | held-out `eval_loss` (full-sequence CE, optional packing, lowest-`Val loss` `best/`). Routing `bare_eval` is not the gate. Recipes: `cpt_smoke_v1`, `cpt_wikitext_v1`. |
 | `rpt` | `mlx_rpt` | held-out `reward_rate` (prefix accuracy, `suite_id="rpt_prefix"`). Routing `bare_eval` is not the gate. Recipes: `rpt_smoke_v1`, `rpt_reasoning_v1`. |
 
 **Ids.** Gym: `gymnasium:<env_id>`, `agent_gym_vector`, `agent_gym_text`, `e2e_stubs`, `routing_prompt`, `generic_jsonl`. RL: `sb3_{ppo,dqn,a2c,sac,td3}`, `mlx_grpo_routing`, `mlx_grpo_generic`, `mlx_grpo_traj`, `mlx_opd`. Tune: `mlx_sft`, `mlx_dpo`, `mlx_distill`, `mlx_rft`, `mlx_star`, `mlx_rlcd`. PreTrain: `mlx_cpt`, `mlx_rpt`.
@@ -102,7 +102,7 @@ Gym-coupled: `astrarl.make(..., use_execv=True).learn()`. Offline LM: `astratune
 
 AstraRL runtime: `train_grpo_routing` / `train_grpo_traj` / `train_grpo_generic` / `train_opd`, rollout, DAPO-lite, `grpo_math` (non-negative Schulman k3 KL tether) / `opd_math`. Routing, traj, and generic GRPO support `baseline_mode=ema|group_mean`, optional `kl_beta` (frozen warm-start snapshot via `lora_io.snapshot_trainable`/`install_trainable`, batched once per step), and `ppo_epochs≥2` (clip engages after epoch 1); routing & generic also support `prompts_per_step` accumulation. Traj GRPO groups same-task rollouts; generic GRPO (`mlx_grpo_generic`) scores arbitrary JSONL via a reward plugin (Ensemble QU). Codegen `_build_grpo_context` forwards `no_auto_cases` / `no_auto_focus` (recipe-authoritative); GRPO/AGRPO pivot `num_generations` ceiling is **8** (OPD/RLCD stay 4). Flags: `--rollout-backend mlx|openai`, `--rollout-base-url`, `--clip-epsilon-low`/`high`, `--dynamic-sample-retries` (0 = off). AstraTune: `train_dpo` / `train_sft` / `train_rlcd`, `ce_loop`, **`lora_io` shared with AstraRL MLX and AstraPreTrain**. AstraPreTrain: `train_cpt` calls `mlx_lm.lora` with `mask_prompt` false, optional `--pack-sequences`, and lowest-`Val loss` `best/` selection (goal `Iter N: Val loss`); `train_rpt` calls `collect_group` (`baseline_mode="group_mean"`) + per-completion `nn.value_and_grad(model, grpo_loss_single)` + optional `entropy_filter.py` (goal `Reward rate: p% (n/total)`). Both print `Eval every N steps`.
 
-**Mini triad:** `~/astra-pkg` (editable `pip install -e` tree: gym/rl/tune/pretrain/plugin/data/eval) + workspace `~/finetune` (cwd, product plugin) + `~/finetune-env` (MLX Python). Not a full Orchestrator HUD/DB checkout. Path knobs: `finetune_dir` / `python_bin` / `astra_pkg_root` (recipe → `ASTRA_PKG_ROOT` → `/Users/kewang/astra-pkg`). Preflight: `import astrarl.cli, astratune.cli, astra_plugin` (+ `astrapretrain.cli` when `task_type` is `cpt` or `rpt`, + use-case module) and local `astradata` / `astraeval`. Recipes may set `gym_id` + `learner_id` + `dataset_id`/`dataset_rev` + `eval_suite`/`suite_rev`; else infer gym/learner from `task_type` / `env_id` / algorithm. Create rejects over-**suite**-ceiling targets when `eval_suite` is set (else recipe `metric_ceiling`). Platform smokes: `recipes/cpt_smoke_v1.yaml` (full-sequence CE, trivial `eval_loss` ceiling, packaged `astrapretrain/data/cpt_smoke.jsonl`) and `recipes/rpt_smoke_v1.yaml` (G=2, short `max_tokens`, trivial `reward_rate` target, packaged `astrapretrain/data/rpt_smoke.jsonl`).
+**Mini triad:** `~/astra-pkg` (editable `pip install -e` tree: gym/rl/tune/pretrain/plugin/data/eval) + workspace `~/finetune` (cwd, product plugin) + `~/finetune-env` (MLX Python). Not a full Orchestrator HUD/DB checkout. Path knobs: `finetune_dir` / `python_bin` / `astra_pkg_root` (recipe → `ASTRA_PKG_ROOT` → `/Users/kewang/astra-pkg`). Preflight: `import astrarl.cli, astratune.cli, astra_plugin` (+ `astrapretrain.cli` when `task_type` is `cpt` or `rpt`, + use-case module) and local `astradata` / `astraeval`. Recipes may set `gym_id` + `learner_id` + `dataset_id`/`dataset_rev` + `eval_suite`/`suite_rev`; else infer gym/learner from `task_type` / `env_id` / algorithm. Create rejects over-**suite**-ceiling targets when `eval_suite` is set (else recipe `metric_ceiling`). Platform pretrain recipes: `recipes/cpt_smoke_v1.yaml` (packaged `cpt_smoke.jsonl`), `recipes/cpt_wikitext_v1.yaml` (`cpt_wikitext@1`, packing + lowest-`Val loss` `best/`), `recipes/rpt_smoke_v1.yaml` (packaged `rpt_smoke.jsonl`), and `recipes/rpt_reasoning_v1.yaml` (`rpt_gsm8k@1`, top-$K$ entropy filtering + DAPO clip-higher).
 
 ---
 
@@ -3300,7 +3300,7 @@ Audit against RPT (arXiv:2506.08007) found MLX runtime bugs in `train_rpt.py` ma
 
 *Problem:* Snake/Tetris/2048/Rubik/MinAtar/Pac-Man/AgentGym still gated via unseeded `_run_goal_metric_eval` + mostly-unused `GOLDEN_SETS` / stub `StressTester`, while HSTU / routing already used AstraEval. Gym arenas stamped placeholder `suite_id=rl_tournament`. `_rollout` max-aggregated `solve_rate`.
 
-- [x] **`GymSuite`** — [astraeval/suites/gym.py](astraeval/suites/gym.py) + per-env specs; registered in `_SUITE_TYPES`; suite eval seeds `1000+ep`; `seeded_metric_rollout` wraps SB3 / AC / BeamPlayer loaders; `solve_rate` added to `_RATE_METRICS`.
+- [x] **`GymSuite`** — [astraeval/suites/gym.py](../astraeval/suites/gym.py) + per-env specs; registered in `_SUITE_TYPES`; suite eval seeds `1000+ep`; `seeded_metric_rollout` wraps SB3 / AC / BeamPlayer loaders; `solve_rate` added to `_RATE_METRICS`.
 - [x] **Loop** — `_run_gym_suite` + FailSlice; branch when plan stamps a Gym `eval_suite`; `_run_goal_metric_eval` remains fallback.
 - [x] **SpecialistEvaluator** — skips Golden Set / stress when AstraEval owns the mission; arcade domain mapping fixed.
 - [x] **Recipes** — platform Gym recipes stamp `eval_suite` / `suite_rev: 1`; `train_config.json` records final curriculum `scramble_moves` / grid size.
@@ -3317,3 +3317,12 @@ Audit against RPT (arXiv:2506.08007) found MLX runtime bugs in `train_rpt.py` ma
 - [x] **Slim SpecialistEvaluator** — checkpoint-only verdicts (`astraeval` / `no_suite` / `no_checkpoint`).
 - [x] **load_player** — shared by suite / tournament / play; dropped `unseeded_compare` diagnostics; `_run_goal_metric_eval` kept as fallback.
 - [x] **Verify** — full pytest **1574 passed**; Specialist checkpoint-only; GymSuite path unchanged.
+
+## Phase 144: CPT smoke & test-training readiness (2026-12-09, Epoch 13)
+
+End-to-end CPT audit caught a guaranteed `eval_loss` omission in `state_machine.py` plus directory warm-start and `ASTRA_USE_CASE` CLI traps before live CPT runs.
+
+- [x] **`eval_loss` & `reward_rate` telemetry merge + log fallback** — `backend/loop/state_machine.py` now merges `eval_loss`/`train_loss` from `sandbox_metrics` for `"cpt"` (and `reward_rate` for `"rpt"`), with `_mlx_val_loss_from_log` scraping `sandbox.log` if a fast 1-iter smoke finishes between SSH tail polls.
+- [x] **Directory warm-start & CLI plugin fallback** — `astrapretrain/train_cpt.py` resolves directory adapter paths (`.../best`) to `adapters.safetensors` for `mlx_lm.lora`; `astrapretrain/cli.py` falls back to the platform parser when a product plugin's `parse_args` does not handle `cpt`/`rpt`.
+- [x] **Real CPT test recipe** — added `recipes/cpt_wikitext_v1.yaml` (`dataset_id: cpt_wikitext`, `dataset_rev: 1`, `pack_sequences: true`, `grad_checkpoint: true`, 50 iters) and registered in `_RECIPE_FILE_MAP`; synced `RECIPES.md` (29 recipes), `DESIGN.md`, `PRD.md`.
+- [x] **Tests** — expanded `tests/unit/test_cpt.py` (directory adapter resolution, `cpt_wikitext_v1` wrapper + `_mlx_val_loss_from_log`, CLI fallback when plugin rejects `cpt`). Full suite: **1581 passed**.

@@ -7,8 +7,8 @@ domain: nlp
 description: >
   Platform CPT smoke. A handful of {"text"} documents, full-sequence
   cross-entropy (mask_prompt false). Path-verify only — trivial eval_loss
-  ceiling. The corpus ships inside astrapretrain/data/cpt_smoke.jsonl and
-  is used when --data is not a file.
+  ceiling. Uses the packaged astrapretrain/data/cpt_smoke.jsonl corpus when
+  --data is omitted or set to cpt_smoke.jsonl.
 
 target_metric:
   eval_loss: 10.0

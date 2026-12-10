@@ -2,10 +2,10 @@
 
 Proposed enhancements, architectural upgrades, and future directions for the astra system.
 
-Living doc for future work — not a ship log ([IMPLEMENT.md](IMPLEMENT.md) is
-the phase history). Capability matrix for learner runtimes: Cursor canvas
-`canvases/astrarl-vs-peers.canvas.tsx` (revisited 2026-11-14). Platform
-contracts: [DESIGN.md](DESIGN.md) §2.4–§2.5; detail in [IMPLEMENT.md](IMPLEMENT.md#platform-and-product-contracts).
+Living doc for **unimplemented** future work only — shipped items live in
+[IMPLEMENT.md](IMPLEMENT.md). Capability matrix for learner runtimes: Cursor canvas
+`canvases/astrarl-vs-peers.canvas.tsx` (revisited 2026-12-09). Platform
+contracts: [DESIGN.md](DESIGN.md) §2.4–§2.6; detail in [IMPLEMENT.md](IMPLEMENT.md#platform-and-product-contracts).
 
 ---
 
@@ -20,24 +20,13 @@ Megatron/FSDP/DeepSpeed). **TRL** is a trainer library. Comparing feature counts
 without that split misleads; improvements below target the learner runtime and
 its seam into the Orchestrator — not a Ray rewrite of `astrarl/`.
 
-Offline LM (DPO/SFT/distill/RFT/STaR/RLCD) belongs in **AstraTune**, not AstraRL
-([DESIGN.md](DESIGN.md) §2.5). Products bind via **`astra_plugin.UseCasePlugin`**
-at mission create — not recipe HP.
+Offline LM (DPO/SFT/distill/RFT/STaR/RLCD) belongs in **AstraTune**, and
+continued pre-training (CPT/RPT) belongs in **AstraPreTrain**, not AstraRL
+([DESIGN.md](DESIGN.md) §2.5–§2.6). Products bind via **`astra_plugin.UseCasePlugin`**
+at mission create — not recipe HP. Already-shipped runtime, flywheel, and
+pre-training milestones are tracked in [IMPLEMENT.md](IMPLEMENT.md).
 
-### Closed since the first peer review (Epoch 9–11)
-
-| Former gap | Resolution |
-|---|---|
-| Learner facade honesty (`mlx_*` was a dict/CLI shim) | `MLXLearnerFacade.learn()` → `os.execv` into `python -m astrarl.cli` |
-| No generation backend abstraction | `astrarl.rollout` — `mlx` \| `openai` (+ recipe flags) |
-| Thin algo surface (no DAPO) | DAPO-lite: `clip_epsilon_low`/`high`, `dynamic_sample_retries` on routing GRPO |
-| Training logic lived in Ensemble CLIs | Platform `train_grpo_routing` / `train_grpo_traj` / `train_opd` in `astrarl/` |
-| DPO/SFT mixed into the RL story | Sibling **AstraTune**; DESIGN boundary enforced |
-| Product hardcoding in train entrypoints | `astra_plugin` + mission-create `use_case` |
-| Ensemble YAML / defaults baked into Astra | Platform `recipes/` only; product packs via `ASTRA_PRODUCT_RECIPES`; `{uc}_{task}_v1` defaults |
-| Missing Data / Eval flywheel layers | **Epoch 11:** `astradata/` + `astraeval/`; suite gate + FailSlice → `focus_cases` ([DESIGN.md](DESIGN.md) §2.4) |
-
-### Remaining gaps (re-ranked)
+### Open gaps (ranked)
 
 **P0 — async & latency.** Peers overlap generation with training (NeMo-RL’s async
 subsystem; verl experimental; OpenRLHF second path). Agent GRPO on Mini is still
@@ -80,15 +69,12 @@ numbers.
 - Don’t chase 100B+ Megatron until a `cuda_*` remote learner exists.
 - Do keep Gym×RL + `astra_plugin` — clearer than most peers’ env story.
 
-### Suggested roadmap
+### Suggested roadmap (unimplemented)
 
-| Phase | Status | Work | Borrow from |
-|---|---|---|---|
-| A | Done | Real Learner facade + platform CLI | TRL Trainer simplicity |
-| B | Done | Pluggable rollout (MLX \| OpenAI-compat) | verl / NeMo backends |
-| C | Done | DAPO-lite on routing GRPO | verl / NeMo DAPO |
-| D | **Next** | Trajectory schema + async group overlap for `agrpo` | NeMo-Gym / async GRPO / TITO ideas |
-| E | Later | Optional `cuda_grpo_verl` remote worker | verl as engine, ASTRA as orchestrator |
+| Horizon | Work | Borrow from |
+|---|---|---|
+| **Next** | Trajectory schema + async group overlap for `agrpo` | NeMo-Gym / async GRPO / TITO ideas |
+| **Later** | Optional `cuda_grpo_verl` remote worker | verl as engine, ASTRA as orchestrator |
 
 ---
 
@@ -96,7 +82,7 @@ numbers.
 
 Scoped to **LAN scheduling of classic env-RL sandboxes** across MacBook + Mini.
 This is **not** “adopt verl/NeMo-RL’s Ray stack for LLM GRPO” — that belongs under
-[AstraRL vs peers](#astrarl-vs-verl--nemo-rl--peers) phase E (`cuda_grpo_verl`).
+[AstraRL vs peers](#astrarl-vs-verl-nemo-rl-peers) (`cuda_grpo_verl`).
 Do not conflate the two.
 
 ### What is Ray
@@ -114,7 +100,7 @@ Relevant pieces:
   `PivotEngine` is sequential, one adjustment per mission iteration).
 - **Ray Serve** — out of scope (inference serving).
 
-### Motivation (accurate as of 2026-11)
+### Motivation (accurate as of 2026-12)
 
 **What already works without Ray**
 
@@ -122,8 +108,8 @@ Relevant pieces:
 |---|---|
 | Orchestrator | MacBook FastAPI + mission loops (`_running_tasks` is multi-mission; loops can overlap) |
 | Classic env RL (`rl`, local `embed`/`rerank`/`hstu`/`ml`, …) | Default backend `_detect_backend()` → `subprocess` on Apple Silicon, else `container`. **Does not** follow `sandbox_host`. |
-| Remote LM / gym-coupled LM workers | Forced `SSHSandbox` to `settings.sandbox_host` (Mini) for `_FINETUNE_REMOTE_TASK_TYPES`: `dpo`, `grpo`, `agrpo`, `distill`, `rft`, `opd`, `rlcd`, `prompt`, `sft`, `post-training`, `star`. No local fallback if host unset. |
-| Mini layout | Triad: `~/astra-pkg` (editable astragym/astrarl/astratune/astra_plugin/astradata/astraeval), `~/finetune` (workspace + product plugin), `~/finetune-env` (MLX Python). Not a full Orchestrator/HUD/DB checkout. |
+| Remote LM / gym-coupled LM / pretrain workers | Forced `SSHSandbox` to `settings.sandbox_host` (Mini) for `_FINETUNE_REMOTE_TASK_TYPES`: `dpo`, `grpo`, `agrpo`, `distill`, `rft`, `opd`, `rlcd`, `prompt`, `sft`, `post-training`, `star`, `rpt`, `cpt`. No local fallback if host unset. |
+| Mini layout | Triad: `~/astra-pkg` (editable astragym/astrarl/astratune/astrapretrain/astra_plugin/astradata/astraeval), `~/finetune` (workspace + product plugin), `~/finetune-env` (MLX Python). Not a full Orchestrator/HUD/DB checkout. |
 | Telemetry | Sandboxes POST to `settings.telemetry_host` (default `macbook.local:8200`). |
 
 **Real gap Ray would address**
@@ -137,7 +123,7 @@ fill that hole **without** changing planning / eval / manifest.
 Weigh Ray against: extend `SSHSandbox` to round-robin N configured RL hosts —
 most of the concurrency benefit, no new dependency.
 
-### Environment prerequisites (re-checked 2026-11-14 — still not done)
+### Environment prerequisites (re-checked 2026-12-09 — still not done)
 
 - **`ray` is not installed** in Astra’s MacBook `.venv` or Mini `~/finetune-env`.
 - **Mini does not need the Orchestrator repo** for today’s SSH LM path (triad
@@ -190,7 +176,7 @@ path; Ray must not steal `dpo`/`grpo`/… away from the Mini triad.
 
 ### What would change
 
-| Component | Current (2026-11) | With Ray (proposed) |
+| Component | Current (2026-12) | With Ray (proposed) |
 |---|---|---|
 | Default backend | Darwin arm64 → `subprocess`; else `container`. `_detect_backend()` **ignores** `sandbox_host`. | Add opt-in `ray` backend for **RL only** |
 | Remote LM types | Forced `backend="ssh"` + `settings.sandbox_host` | **Unchanged** — still Mini SSH / facades |
@@ -229,7 +215,7 @@ There is **no** `ASTRA_SANDBOX_BACKEND` setting today. Backends are selected in
 ### Practical result (if shipped)
 
 - Classic RL can use idle LAN capacity; MacBook stays Orchestrator + planner.
-- Remote LM missions stay on Mini via existing SSH + `astrarl`/`astratune`
+- Remote LM missions stay on Mini via existing SSH + `astrarl`/`astratune`/`astrapretrain`
   facades — Ray does not replace that path.
 - Planning / eval / manifest loop unchanged; only sandbox placement changes.
 - Fault tolerance: Ray can requeue RL tasks if a worker drops (design goal;

@@ -220,10 +220,10 @@ A task is the objective. An algorithm is the update rule under that task. `task_
 | **Offline** | Env: DQN/SAC/TD3 (replay) | AstraRL | Replay buffer, but still `astragym` × `sb3_*` |
 | **Offline** | Env: `autodidactic_value` (Rubik's Cube value net) | In-tree `trainer_type`, not AstraRL | Regression on backward scrambles the simulator generates; no policy rollouts. Solved by beam search at eval and play. |
 | **Offline** | LM: DPO, SFT, distill, RFT survivors, STaR JSONL, RLCD `--cases` | AstraTune | Fixed preference pairs / labeled JSONL; no AstraGym |
-| **Offline** | LM: CPT (`cpt`) on raw `{"text"}` | AstraPreTrain | Full-sequence CE (`mask_prompt` false). Goal is `eval_loss`. Smoke: `cpt_smoke_v1`. |
+| **Offline** | LM: CPT (`cpt`) on raw `{"text"}` | AstraPreTrain | Full-sequence CE (`mask_prompt` false). Goal is `eval_loss`. Recipes: `cpt_smoke_v1`, `cpt_wikitext_v1`. |
 | **Mixed** | DPO can *harvest* pairs online then optimize offline; RFT samples then SFT | AstraTune | Collection ≠ the loss; workers stay dataset-family |
 
-AstraPreTrain owns continued pre-training. CPT (`cpt` / `mlx_cpt`) is offline full-sequence cross-entropy on raw `{"text"}` rows (`mask_prompt` false) with optional overlapping sequence chunking/packing (`--pack-sequences`), selecting the lowest held-out `Val loss` (`Iter N: Val loss`) snapshot for `best/`. RPT (`rpt` / `mlx_rpt`) is online GRPO on token-boundary corpus prefixes (arXiv:2506.08007): documents are encoded with `add_special_tokens=False` and sliced at token boundaries — optionally filtered by proxy top-$K$ Shannon entropy (`astrapretrain/entropy_filter.py`) so rollouts focus on high-uncertainty tokens — then scored with a byte-exact token-boundary prefix reward (`<think>...</think>` + `<prediction>...</prediction>`, preserving BPE leading spaces). Mixed groups update LoRA via `nn.value_and_grad`, per-completion gradient accumulation, `clip_grad_norm`, within-group GRPO advantages (`baseline_mode="group_mean"`), and DAPO clip-higher via `astrarl.mlx_grpo_step.collect_group` and `grpo_loss_single`; step-0 baseline eval seeds `best/` so regressions never overwrite it. The RPT goal metric is held-out reward rate (`Reward rate: p% (n/total)`), parsed by `_REWARD_RATE_RE`, and ranked in LM tournaments under `suite_id="rpt_prefix"`. Pivot safelists expose `learning_rate`/`iters` for CPT and `temp`/`num_generations`/`dynamic_sample_retries` for RPT. Routing GRPO stays `mlx_grpo_routing`. Platform recipes: `recipes/cpt_smoke_v1.yaml`, `recipes/rpt_smoke_v1.yaml`, and `recipes/rpt_reasoning_v1.yaml`.
+AstraPreTrain owns continued pre-training. CPT (`cpt` / `mlx_cpt`) is offline full-sequence cross-entropy on raw `{"text"}` rows (`mask_prompt` false) with optional overlapping sequence chunking/packing (`--pack-sequences`), selecting the lowest held-out `Val loss` (`Iter N: Val loss`) snapshot for `best/`. RPT (`rpt` / `mlx_rpt`) is online GRPO on token-boundary corpus prefixes (arXiv:2506.08007): documents are encoded with `add_special_tokens=False` and sliced at token boundaries — optionally filtered by proxy top-$K$ Shannon entropy (`astrapretrain/entropy_filter.py`) so rollouts focus on high-uncertainty tokens — then scored with a byte-exact token-boundary prefix reward (`<think>...</think>` + `<prediction>...</prediction>`, preserving BPE leading spaces). Mixed groups update LoRA via `nn.value_and_grad`, per-completion gradient accumulation, `clip_grad_norm`, within-group GRPO advantages (`baseline_mode="group_mean"`), and DAPO clip-higher via `astrarl.mlx_grpo_step.collect_group` and `grpo_loss_single`; step-0 baseline eval seeds `best/` so regressions never overwrite it. The RPT goal metric is held-out reward rate (`Reward rate: p% (n/total)`), parsed by `_REWARD_RATE_RE`, and ranked in LM tournaments under `suite_id="rpt_prefix"`. Pivot safelists expose `learning_rate`/`iters` for CPT and `temp`/`num_generations`/`dynamic_sample_retries` for RPT. Routing GRPO stays `mlx_grpo_routing`. Platform recipes: `recipes/cpt_smoke_v1.yaml`, `recipes/cpt_wikitext_v1.yaml`, `recipes/rpt_smoke_v1.yaml`, and `recipes/rpt_reasoning_v1.yaml`.
 
 ```mermaid
 flowchart LR
@@ -294,7 +294,7 @@ flowchart LR
     Tail["_tail_remote_metrics"]
     Mirror["filter + emit_log"]
     Metrics["metric extractors + emit_metric"]
-    Life[orchestrator emit_status]
+    Life["orchestrator emit_status"]
     JSONL[telemetry.jsonl]
     WS["WS /ws/missions/id/telemetry"]
     Recipes --- Paths
@@ -379,10 +379,13 @@ flowchart LR
   GoalBar[Command_Center_goal_bar]
   Dispatch[Recipes_Dispatch]
   Create[MissionCreate]
-  Prep[prepare_mission_params]
+  Prep["prepare_mission_params (recipe task_type + HPs)"]
   Mission[Mission_row_DB]
   Run[POST_agent_missions_run]
   Loop[LoopStateMachine]
+  PlanMode{"Recipe single-stage finetune iter 0?"}
+  Bypass["_apply_finetune_recipe_plan (bypass Lead HP invention)"]
+  LeadPlan["Lead Agent + Critic"]
   Codegen[CodeGenerator_plus_Sandbox]
   Host[train_host_local_or_Mini]
 
@@ -393,16 +396,19 @@ flowchart LR
   Mission --> Run
   Dispatch -->|"auto_start"| Loop
   Run --> Loop
-  Loop --> Codegen --> Host
+  Loop --> PlanMode
+  PlanMode -->|"yes"| Bypass --> Codegen
+  PlanMode -->|"no"| LeadPlan --> Codegen
+  Codegen --> Host
 ```
 
 ### 3.2. Two ways to start
 
 **A. Goal-first (Command Center)**  
-User types a prompt (and optional algorithm dropdown). Backend may infer `task_type` from keywords. If no recipe is attached, the Lead Agent chooses algorithm / `task_type` and may warm-start knobs from a close recipe-library match. When recipe is still omitted but `use_case` is bound, the default recipe stem is `{use_case}_{task}_v1` (e.g. `ensemble` + `dpo` → `ensemble_dpo_v1`); `distill` has no silent default (multiple product variants). Stem resolution walks `settings.recipes_path` then `ASTRA_PRODUCT_RECIPES` packs. For product fine-tunes, name the product in the prompt or write `use_case: <module>` so the plugin is bound before codegen.
+User types a prompt (and optional algorithm dropdown). When no recipe is attached, the backend infers `task_type` from keywords (provenance- and model-name-aware so strings like `DeepSeek-R1-Distill-*` or `"after distill"` do not misroute GRPO/DPO into `distill`), and the Lead Agent chooses algorithm / `task_type` and may warm-start knobs from a close recipe-library match. When recipe is still omitted but `use_case` is bound, the default recipe stem is `{use_case}_{task}_v1` (e.g. `ensemble` + `dpo` → `ensemble_dpo_v1`); `distill` has no silent default (multiple product variants). Stem resolution walks `settings.recipes_path` then `ASTRA_PRODUCT_RECIPES` packs. For product fine-tunes, name the product in the prompt or write `use_case: <module>` so the plugin is bound before codegen.
 
 **B. Recipe-first (one-click dispatch)**  
-`dispatch` builds `MissionCreate(recipe=…, goal?=…, use_case?=…)`. Goal text is canonicalized from the recipe description + target when omitted. `current_plan` is seeded with the recipe name (and stage-0 HPs for multi-stage). Finetune recipes still need a product: pass `use_case` on the dispatch body, put a marker in `goal`, or let the Lead Agent set it when the goal names the product. Recipe YAML must not hardcode `use_case` as a training HP.
+`dispatch` builds `MissionCreate(recipe=…, goal?=…, use_case?=…)`. The recipe's `task_type` is authoritative over goal keywords. Goal text is canonicalized from the recipe description + target when omitted. `current_plan` is seeded with the recipe name, `learner_id`/`gym_id`, and YAML `hyperparameters` (or stage-0 HPs for multi-stage `post-training`). Finetune recipes still need a product when they use a product plugin: pass `use_case` on the dispatch body, put a marker in `goal`, or let the Lead Agent set it when the goal names the product. Recipe YAML must not hardcode `use_case` as a training HP.
 
 ### 3.3. Product (`use_case`) resolution
 
@@ -417,7 +423,7 @@ Recipe hyperparameters supply paths and LoRA settings; they are not the place to
 
 ### 3.4. After create (same for A and B)
 
-1. Critic approves or revises the plan.
+1. For recipe-dispatched single-stage finetunes on iteration 0 (`dpo`/`grpo`/`sft`/`cpt`/`rpt`/…, excluding multi-stage `post-training`), `_apply_finetune_recipe_plan` enforces the recipe's YAML HPs and `learner_id`/`gym_id` directly and skips Lead Agent HP invention; otherwise the Lead Agent plans and the Critic approves or revises the plan.
 2. Codegen writes the sandbox script (canned facade for remote LM workers).
 3. Autonomy gates may pause for execute-code approval.
 4. Sandbox trains; telemetry streams to the HUD.

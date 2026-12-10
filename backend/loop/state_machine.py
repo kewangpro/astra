@@ -1165,10 +1165,14 @@ class LoopStateMachine:
                 mean_reward_from_sandbox = sandbox_metrics.get("mean_reward")
                 if mean_reward_from_sandbox is not None:
                     current_metrics.setdefault("mean_reward", mean_reward_from_sandbox)
-                if plan.get("task_type") in ("sft", "post-training"):
+                if plan.get("task_type") in ("sft", "cpt", "post-training"):
                     for sft_key in ("eval_loss", "perplexity", "train_loss", "pass_rate"):
                         if sft_key in sandbox_metrics:
                             current_metrics[sft_key] = sandbox_metrics[sft_key]
+                if plan.get("task_type") == "rpt":
+                    for rpt_key in ("reward_rate", "train_loss", "loss"):
+                        if rpt_key in sandbox_metrics:
+                            current_metrics[rpt_key] = sandbox_metrics[rpt_key]
                 if plan.get("task_type") == "embed":
                     for emb_key in ("triplet_acc", "train_loss", "loss"):
                         if emb_key in sandbox_metrics:
@@ -1302,6 +1306,10 @@ class LoopStateMachine:
                         elif _mission_task_type_for_eval in _FINETUNE_REMOTE_TASK_TYPES:
                             if _mission_task_type_for_eval in ("sft", "cpt"):
                                 goal_val = current_metrics.get("eval_loss")
+                                if goal_val is None:
+                                    # Fast 1-iter smokes can exit between SSH tail polls —
+                                    # fall back to the lowest Val loss logged in sandbox.log.
+                                    goal_val = self._mlx_val_loss_from_log(mission_id)
                             elif _mission_task_type_for_eval == "rpt":
                                 # Held-out prefix accuracy from train_rpt.py.
                                 # bare_eval scores routing JSON; RPT's label is the corpus.
@@ -4360,6 +4368,21 @@ class LoopStateMachine:
                 acc = float(match.group(1))
                 if best is None or acc > best:
                     best = acc
+        return best
+
+    def _mlx_val_loss_from_log(self, mission_id: str) -> Optional[float]:
+        """Lowest ``Iter N: Val loss X.XXX`` scraped from sandbox.log (sft/cpt fallback)."""
+        log_path = self._sandbox.get_log_path(mission_id) if self._sandbox else ""
+        if not log_path or not os.path.isfile(log_path):
+            log_path = os.path.join(settings.data_path, "missions", mission_id, "sandbox.log")
+        if not os.path.isfile(log_path):
+            return None
+        best: Optional[float] = None
+        with open(log_path, "r", errors="replace") as f:
+            for match in _MLX_VAL_LOSS_RE.finditer(f.read()):
+                val = float(match.group(2))
+                if best is None or val < best:
+                    best = val
         return best
 
     def _embed_triplet_acc_from_log(self, mission_id: str) -> Optional[float]:

@@ -82,7 +82,6 @@ Recipes may set `gym_id` / `learner_id` explicitly; otherwise they are inferred.
 |---|---|
 | Environment RL | PPO, DQN, A2C, SAC, TD3 (`rl`) — AstraGym × AstraRL SB3 (DQN/SAC/TD3 replay still In) |
 | Reinforcement fine-tuning | GRPO (`grpo` → AstraRL `mlx_grpo_routing` or `mlx_grpo_generic`), DPO (`dpo` → AstraTune `mlx_dpo`) |
-
 | Agentic RL | Agent GRPO (`agrpo`, **online** → AstraRL `mlx_grpo_traj`) |
 | Supervised fine-tuning | SFT (`sft`, `mlx_lora`), distillation (`distill`), rejection sampling (`rft`), STaR (`star`) |
 | Continued pre-training | CPT (`cpt` → AstraPreTrain `mlx_cpt`, held-out `eval_loss`), RPT (`rpt` → AstraPreTrain `mlx_rpt`, held-out reward rate) |
@@ -163,7 +162,7 @@ The Recipes page (`/recipes`) filters by **Astra built-in** vs each configured p
 
 ## API Overview
 
-Full endpoint reference is in [DESIGN.md § 5.4](docs/DESIGN.md). Interactive docs available at `http://localhost:8200/docs` once the backend is running.
+Mission creation and recipe dispatch contracts are in [DESIGN.md § 3](docs/DESIGN.md). Interactive OpenAPI docs are available at `http://localhost:8200/docs` once the backend is running.
 
 ## Make Commands
 
@@ -186,7 +185,7 @@ Optimized for **Apple Silicon M4, 24 GB unified memory**.
 Training sandboxes run locally by default (subprocess using the project `.venv`). To offload fine-tune / MLX missions to the Mini over SSH (`sft`, `dpo`, `grpo`, `agrpo`, `distill`, `opd`, `rft`, `rlcd`, `star`, `cpt`, `rpt`), set in `.env`:
 
 - `ASTRA_SANDBOX_HOST=mac-mini.local`
-- `ASTRA_SANDBOX_PYTHON=/Users/kewang/finetune-env/bin/python` (required so facades can `import astrarl` / `astratune`)
+- `ASTRA_SANDBOX_PYTHON=/Users/kewang/finetune-env/bin/python` (required so facades can `import astrarl` / `astratune` / `astrapretrain`)
 - `ASTRA_PKG_ROOT=/Users/kewang/astra-pkg` (editable Astra tree on Mini; recipe `astra_pkg_root` overrides)
 
 Recipes also set `finetune_dir` / `python_bin` / `astra_pkg_root` — see [DESIGN.md § 2.6 Remote fine-tune](docs/DESIGN.md).

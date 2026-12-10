@@ -34,7 +34,7 @@ Not every recipe uses every field.
 | `metric_ceiling` | Upper bound used for normalization and the metric-gap display. |
 | `eval_lookahead` | Optional. Greedy lookahead depth for goal eval and play; default 0 (policy only). |
 | `autodidactic` | Optional. Settings block for `trainer_type: autodidactic_value` (§4.5). |
-| `dataset_id`/`dataset_rev`, `eval_suite`/`suite_rev` | Pinned data and eval (AstraData / AstraEval). HSTU / RPT use these; platform Gym recipes stamp per-env suites (`snake`, `tetris`, `game2048`, `rubiks_cube`, MinAtar / Pac-Man / `agent_gym`) so create-time ceilings and loop gates come from AstraEval. |
+| `dataset_id`/`dataset_rev`, `eval_suite`/`suite_rev` | Pinned data and eval (AstraData / AstraEval). HSTU / CPT / RPT use these; platform Gym recipes stamp per-env suites (`snake`, `tetris`, `game2048`, `rubiks_cube`, MinAtar / Pac-Man / `agent_gym`) so create-time ceilings and loop gates come from AstraEval. |
 | `provenance` | Where the values came from, for example a mission id and its best score. |
 
 ---
@@ -43,15 +43,15 @@ Not every recipe uses every field.
 
 ```mermaid
 flowchart LR
-    A["Mission plan<br/>env_id, algorithm, recipe?"] --> B{"plan.recipe set and<br/>env_id + algorithm match?"}
+    A["Mission plan: env_id, algorithm, recipe?"] --> B{"plan.recipe set and env_id + algorithm match?"}
     B -- yes --> R["Use that recipe"]
-    B -- no --> C["_ENV_RECIPE lookup<br/>env/algorithm → algorithm → env_id"]
-    C -- hit --> F["find_recipe_file(stem)<br/>platform recipes/ first,<br/>then ASTRA_PRODUCT_RECIPES packs"]
+    B -- no --> C["_ENV_RECIPE lookup: env/algorithm → algorithm → env_id"]
+    C -- hit --> F["find_recipe_file(stem): platform recipes/ first, then ASTRA_PRODUCT_RECIPES packs"]
     C -- miss --> D["bare stem: env_id, then algorithm"]
     D --> F
     F -- found --> R
     F -- not found --> E["No recipe: SB3 defaults / LLM plan only"]
-    R --> G["Codegen + suite/goal eval read:<br/>hyperparameters, env_kwargs, curriculum,<br/>trainer_type, eval_suite, metric_ceiling"]
+    R --> G["Codegen + suite/goal eval read: hyperparameters, env_kwargs, curriculum, trainer_type, dataset_id, eval_suite, metric_ceiling"]
 ```
 
 **Lookup order** (`_load_recipe_for_env` in `backend/agent/code_generator.py`):
@@ -81,7 +81,7 @@ flowchart LR
 
 Recipes **without** a default mapping are reached by name: `rubiks_ppo_deep_v1`, `rubiks_ppo_gated_v1`,
 `rubiks_autodidactic_v1`, `reasoning_star_v1`, `reasoning_star_smoke_v1`, `sft_llama_lora_v1`,
-`rpt_reasoning_v1`, and `agent_gym_agrpo_smoke_v1` (the last two are also in the map by their own stems). Dispatch one with
+`cpt_wikitext_v1`, `rpt_reasoning_v1`, and `agent_gym_agrpo_smoke_v1` (the last three are also in the map by their own stems). Dispatch one with
 `POST /recipes/{name}/dispatch`, which accepts `goal`, `target_metric`, and `use_case` and creates an auto-started mission.
 
 **Precedence when a recipe and a plan disagree:**
@@ -91,7 +91,7 @@ Recipes **without** a default mapping are reached by name: `rubiks_ppo_deep_v1`,
 | `env_kwargs` | Plan values win. Recipe values fill keys the plan did not set. |
 | RL `hyperparameters` | Recipe values fill keys the plan did not set, but only when the recipe's `algorithm` matches the plan. A mismatch falls back to SB3 defaults. |
 | `trainer_type` | The plan's value wins. If the plan has none, the recipe's value is injected by the state machine. |
-| LM task types (`dpo`, `grpo`, `agrpo`, `distill`, `rft`, `opd`, `rlcd`, `prompt`, `star`, `rpt`, `cpt`, `embed`, `rerank`, `hstu`) | The recipe is **authoritative**. Only a small sampling-diversity safelist can be overridden. |
+| LM task types (`dpo`, `grpo`, `agrpo`, `distill`, `rft`, `opd`, `rlcd`, `prompt`, `star`, `rpt`, `cpt`, `embed`, `rerank`, `hstu`) | The recipe is **authoritative**. Recipe-dispatched single-stage finetunes seed YAML HPs + `learner_id`/`gym_id` at create and skip Lead Agent HP invention on iteration 0; pivots may only override a small per-task safelist (`_FINETUNE_PIVOT_RANGES_BY_TASK`). |
 | `sft`, `mlx_lora` | Recipe values act as defaults; the plan can override them. |
 
 ---
@@ -120,7 +120,7 @@ Only auto-crystallized records can be deleted from the library. Hand-written YAM
 
 ## 4. The recipes
 
-28 platform recipes in five families. [§4.0](#40-environment-reference-rl-games) documents the action space,
+29 platform recipes in five families. [§4.0](#40-environment-reference-rl-games) documents the action space,
 observation, reward, and episode rules of every RL environment they train on.
 
 | Family | Recipes |
@@ -129,7 +129,7 @@ observation, reward, and episode rules of every RL environment they train on.
 | [Tetris, 2048, MinAtar, Grid Pac-Man](#42-tetris-2048-minatar-grid-pac-man) | `tetris_actor_critic_v1`, `game2048_dqn_v1`, `game2048_lookahead_dqn_v1`, six MinAtar DQN recipes, `grid_pacman_dqn_v1` |
 | [Rubik's Cube](#43-rubiks-cube) | `rubiks_dqn_v1`, `rubiks_ppo_v1`, `rubiks_ppo_deep_v1`, `rubiks_ppo_gated_v1`, `rubiks_autodidactic_v1` |
 | [Agentic](#44-agentic) | `agent_gym_ppo_v1`, `agent_gym_agrpo_v1`, `agent_gym_agrpo_smoke_v1` |
-| [Language-model, pretraining, retrieval](#45-language-model-pretraining-recommender) | `mlx_lora_v1`, `sft_llama_lora_v1`, `reasoning_star_v1`, `reasoning_star_smoke_v1`, `cpt_smoke_v1`, `rpt_smoke_v1`, `rpt_reasoning_v1`, `hstu_ml1m_v1` |
+| [Language-model, pretraining, recommender](#45-language-model-pretraining-recommender) | `mlx_lora_v1`, `sft_llama_lora_v1`, `reasoning_star_v1`, `reasoning_star_smoke_v1`, `cpt_smoke_v1`, `cpt_wikitext_v1`, `rpt_smoke_v1`, `rpt_reasoning_v1`, `hstu_ml1m_v1` |
 
 ### 4.0 Environment reference (RL games)
 
@@ -518,6 +518,7 @@ block holds the settings:
 | `reasoning_star_v1` | `star` (`mlx_star`) | `gemma-3-1b-it-4bit`; exact-match cases | `pass_rate` ≥ 0.75 | STaR with rationalization |
 | `reasoning_star_smoke_v1` | `star` | same, 2 iterations | `pass_rate` ≥ 0.01 | Wiring check |
 | `cpt_smoke_v1` | `cpt` (`mlx_cpt`) | `gemma-3-1b-it-4bit`; `cpt_smoke.jsonl` | `eval_loss` ≤ 10 | Full-sequence cross-entropy on a handful of `{"text"}` documents (1 iteration) |
+| `cpt_wikitext_v1` | `cpt` (`mlx_cpt`) | `gemma-3-1b-it-4bit`; `cpt_wikitext@1` | `eval_loss` ≤ 2.5 | Full-sequence CE with `--pack-sequences`, `--grad-checkpoint`, lowest-`Val loss` `best/` (50 iters) |
 | `rpt_smoke_v1` | `rpt` (`mlx_rpt`) | `gemma-3-1b-it-4bit`; `rpt_smoke.jsonl` | `reward_rate` ≥ 0.01 | A handful of text prefixes, 2 generations each, short completions (1 iteration) |
 | `rpt_reasoning_v1` | `rpt` (`mlx_rpt`) | `DeepSeek-R1-Distill-Qwen-1.5B-4bit`; `rpt_gsm8k@1` | `reward_rate` ≥ 0.35 | Entropy-filtered prefix GRPO ($G=4$, `max_tokens=256`, DAPO clip-higher `[0.2, 0.28]`, 4 prefixes/step) |
 | `hstu_ml1m_v1` (v1.2.0) | `hstu` | MovieLens-1M | `hr_at_10` ≥ 0.05 (0.35) | From-scratch HSTU next-item model |
@@ -531,6 +532,10 @@ block holds the settings:
   `k_samples` 4 rationales per case (temperature 1.0); failed direct rollouts are retried with a hinted prompt
   (`rationalize_temp` 0.8, via `rationalize_hint`). 40 iterations. Bind
   `use_case=demo_reasoning` at mission creation; it is a platform demo, not a product routing recipe.
+- **`cpt_wikitext_v1`:** Continued pre-training on WikiText-2 raw articles pinned via AstraData
+  (`dataset_id: cpt_wikitext`, `dataset_rev: 1`). Runs full-sequence LoRA CE (`mask_prompt: false`, 8 layers, rank 16,
+  lr `5e-5`, 50 iters) with `--pack-sequences` and `--grad-checkpoint`, selecting the lowest-`Val loss` snapshot
+  every 10 steps for `best/`. Pivots may adjust `learning_rate` and `iters`.
 - **`rpt_reasoning_v1`:** Reinforcement Pre-Training (arXiv:2506.08007) on `DeepSeek-R1-Distill-Qwen-1.5B-4bit`.
   Fueled by AstraData `dataset_id: rpt_gsm8k`, `dataset_rev: 1` (frozen GSM8K math traces; no silent fallback to smoke
   data). Filters corpus token positions via top-16 Shannon entropy (`proxy_model: self`, `entropy_threshold: 0.5`, up to 4

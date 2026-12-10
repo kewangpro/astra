@@ -92,7 +92,7 @@ const TASKS: Task[] = [
       {
         name: "SFT",
         taskType: "sft",
-        body: "Offline remote MLX SFT (AstraTune mlx_sft) on routing demonstrations, with a held-out split.",
+        body: "Offline remote MLX SFT (AstraTune mlx_sft) on chat/completion demonstrations, with a held-out split.",
       },
       {
         name: "SFT",

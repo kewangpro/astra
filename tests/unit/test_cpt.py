@@ -145,3 +145,77 @@ def test_resolve_corpus_path_strict_and_astradata(tmp_path: Path):
     assert p1 == p2
     assert p1.is_file()
     assert p1.name == "corpus.jsonl"
+
+
+def test_cpt_resume_adapter_dir_resolves_to_safetensors(tmp_path: Path):
+    best_dir = tmp_path / "best"
+    best_dir.mkdir()
+    args = type("A", (), {
+        "model": "mlx-community/gemma-3-1b-it-4bit",
+        "save_dir": str(tmp_path / "out"),
+        "iters": 5,
+        "learning_rate": 5e-5,
+        "steps_per_report": 1,
+        "steps_per_eval": 5,
+        "num_layers": 8,
+        "lora_rank": 16,
+        "lora_scale": 20.0,
+        "lora_dropout": 0.0,
+        "adapter": str(best_dir),
+        "seed": 0,
+    })()
+    ns = build_cpt_lora_args(args, str(tmp_path / "_data"), 1)
+    assert ns.resume_adapter_file == str(best_dir / "adapters.safetensors")
+
+
+def test_cpt_wikitext_recipe_wrapper_and_eval_loss_log_fallback(tmp_path: Path):
+    from unittest.mock import MagicMock
+    from backend.agent.code_generator import CodeGenerator, _CPT_REMOTE_WRAPPER
+    from backend.agent.code_safety_classifier import CodeSafetyClassifier
+    from backend.loop.state_machine import LoopStateMachine
+
+    ctx = CodeGenerator._build_cpt_context(
+        None, "missioncpt_wt", {"task_type": "cpt", "recipe": "cpt_wikitext_v1"},
+        "/Users/kewang/finetune/adapters/astra_cpt_wt_iter0",
+    )
+    text = _CPT_REMOTE_WRAPPER.format(**ctx)
+    assert 'dataset_id="cpt_wikitext"' in text
+    assert "dataset_rev=1" in text
+    assert "pack_sequences=True" in text
+    assert "grad_checkpoint=True" in text
+    assert 'data=""' in text
+    assert CodeSafetyClassifier._static_check(text).safe
+
+    # Verify _mlx_val_loss_from_log scrapes the lowest Val loss from sandbox.log
+    log_file = tmp_path / "sandbox.log"
+    log_file.write_text(
+        "Iter 1: Val loss 3.450, Val took 0.2s\n"
+        "Iter 10: Val loss 2.125, Val took 0.2s\n"
+        "Iter 20: Val loss 2.310, Val took 0.2s\n",
+        encoding="utf-8",
+    )
+    sm = LoopStateMachine.__new__(LoopStateMachine)
+    sm._sandbox = MagicMock()
+    sm._sandbox.get_log_path.return_value = str(log_file)
+    assert sm._mlx_val_loss_from_log("missioncpt_wt") == 2.125
+
+
+def test_cpt_cli_falls_back_to_platform_parser_when_plugin_rejects_cpt(monkeypatch):
+    import types
+    from astrapretrain import cli as pretrain_cli
+
+    captured = {}
+
+    class _PluginWithoutCpt:
+        def parse_args(self, cmd, rest):
+            raise ValueError(f"unsupported command: {cmd}")
+
+    monkeypatch.setattr(pretrain_cli, "load_use_case", lambda _name: _PluginWithoutCpt())
+    monkeypatch.setattr(
+        "astrapretrain.train_cpt.run_cpt_train",
+        lambda args: captured.setdefault("args", args),
+    )
+    pretrain_cli.main(["cpt", "--use-case", "fake_plugin", "--iters", "2", "--pack-sequences"])
+    assert captured["args"].iters == 2
+    assert captured["args"].pack_sequences is True
+    assert captured["args"].use_case == ""
