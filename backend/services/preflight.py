@@ -32,12 +32,17 @@ _FLYWHEEL_PACKAGES = ("astradata", "astraeval")
 @dataclass
 class PreflightResult:
     passed: bool
-    checks: list = field(default_factory=list)   # list of {"name", "passed", "detail"}
+    checks: list = field(default_factory=list)   # list of {"name", "passed", "detail", optional "fatal"}
 
     def summary(self) -> str:
         total = len(self.checks)
         ok = sum(1 for c in self.checks if c["passed"])
         return f"{ok}/{total} checks passed"
+
+    @property
+    def fatal_failures(self) -> list:
+        """Checks that failed on a reachable host and must block mission launch."""
+        return [c for c in self.checks if not c.get("passed") and c.get("fatal")]
 
 
 class PreflightChecker:
@@ -126,7 +131,7 @@ class PreflightChecker:
                          "detail": f"host unreachable, not blocking: {exc}"}]
             if r.stdout.strip() == "yes":
                 return [{"name": name, "passed": True, "detail": remote_path}]
-            return [{"name": name, "passed": False,
+            return [{"name": name, "passed": False, "fatal": True,
                      "detail": f"{remote_path} not found on {settings.sandbox_host}"}]
 
         # Train missions: platform CLIs + astra_plugin (+ optional use-case module)
@@ -172,10 +177,12 @@ class PreflightChecker:
         return [{
             "name": name,
             "passed": False,
+            "fatal": True,
             "detail": (
                 f"Astra train CLI / astra_plugin missing on {settings.sandbox_host}. "
-                f"pip install -e ~/astra-pkg; pass MissionCreate.use_case / goal use_case "
-                f"to an importable UseCasePlugin module. Original: {err}"
+                f"Run `./scripts/sync_mini_pkg.sh` (or `pip install -e ~/astra-pkg` on Mini); pass "
+                f"MissionCreate.use_case / goal use_case to an importable UseCasePlugin "
+                f"module. Original: {err}"
             ),
         }]
     @staticmethod
@@ -201,9 +208,12 @@ class PreflightChecker:
             or (settings.sandbox_python or "").strip()
             or "/Users/kewang/finetune-env/bin/python"
         )
+        pkgs = "astragym, astrarl, astratune, astradata, astraeval"
+        if task_type in ("cpt", "rpt"):
+            pkgs += ", astrapretrain"
         remote_cmd = (
             f'{python_bin} -c '
-            f'"import astragym, astrarl, astratune, astradata, astraeval"'
+            f'"import {pkgs}"'
         )
         try:
             r = subprocess.run(
@@ -216,17 +226,18 @@ class PreflightChecker:
 
         if r.returncode == 0:
             return {"name": name, "passed": True,
-                    "detail": f"{python_bin}: astragym,astrarl,astratune,astradata,astraeval ok"}
+                    "detail": f"{python_bin}: {pkgs.replace(', ', ',')} ok"}
 
         err = (r.stderr or r.stdout or "").strip() or f"exit {r.returncode}"
         return {
             "name": name,
             "passed": False,
+            "fatal": True,
             "detail": (
                 f"Astra platform packages missing on {settings.sandbox_host} "
-                f"({python_bin}). On Mini run: "
-                f"~/finetune-env/bin/pip install -e ~/astra-pkg "
-                f"(see product docs/finetune/DESIGN.md). Original error: {err}"
+                f"({python_bin}). Run `./scripts/sync_mini_pkg.sh` (or on Mini run: "
+                f"~/finetune-env/bin/pip install -e ~/astra-pkg; "
+                f"see product docs/finetune/DESIGN.md). Original error: {err}"
             ),
         }
 
@@ -273,10 +284,11 @@ class PreflightChecker:
         return {
             "name": name,
             "passed": False,
+            "fatal": True,
             "detail": (
                 f"{root} not found on {settings.sandbox_host} — "
-                f"check recipe astra_pkg_root / ASTRA_PKG_ROOT, or rsync the "
-                f"Astra tree to Mini (see product docs/finetune/DESIGN.md)"
+                f"run `./scripts/sync_mini_pkg.sh`, or check recipe astra_pkg_root / ASTRA_PKG_ROOT "
+                f"and rsync the Astra tree to Mini (see product docs/finetune/DESIGN.md)"
             ),
         }
 

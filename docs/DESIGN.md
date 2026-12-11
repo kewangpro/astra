@@ -242,7 +242,7 @@ flowchart LR
   RPTBest --> Arena
 ```
 
-Language-model PPO is not a reinforcement fine-tuning algorithm. PPO runs only as environment RL (including the AgentGym MLP policy). Rejection sampling (`rft`) keeps oracle-correct student completions and runs SFT on them. GRPO is **online** RL: `mlx_grpo_routing` scores on-policy **single-turn** rollouts with the routing oracle, while `mlx_grpo_generic` (`astrarl.cli grpo_generic`, `gym_id: generic_jsonl`) runs the same online GRPO loop over arbitrary JSONL prompts + `RewardPlugin` (e.g. Query Understanding) and scores from its own live/logged `Pass rate` rather than Conductor routing `bare_eval`. Routing, generic, and trajectory GRPO support within-group advantages (`baseline_mode="group_mean"`), non-negative Schulman k3 KL tethering (`kl_beta`, anchored to a frozen warm-start snapshot via `lora_io.snapshot_trainable`/`install_trainable` swapped once per step), multi-epoch PPO clipping (`ppo_epochs >= 2`), and multi-prompt gradient accumulation (`prompts_per_step`). Agent GRPO (`agrpo`) is **online multi-turn** tool RL: K same-task trajectories in AgentGym text (or e2e stubs), trajectory-level reward, GRPO over assistant turns — not routing `score_completion`. DPO is **offline** preference learning via AstraTune (`mlx_dpo`): the same oracle labels chosen/rejected pairs, then a preference loss trains on that set (no policy-gradient step on live rollouts). RLCD (AstraTune `mlx_rlcd`) trains a calibrated distribution over declared option strings after `Answer:` with a Brier (or log) score; Choice-facing runs use fixed `--cases` JSONL (offline data) with empty-rationale stage 1 to match live readout. Live Choice endpoints that post an empty rationale should use recipes with `empty_rationale: true`.
+Language-model PPO is not a reinforcement fine-tuning algorithm. PPO runs only as environment RL (including the AgentGym MLP policy). Rejection sampling (`rft`) keeps oracle-correct student completions and runs SFT on them. GRPO is **online** RL: `mlx_grpo_routing` scores on-policy **single-turn** rollouts with the routing oracle, while `mlx_grpo_generic` (`astrarl.cli grpo_generic`, `gym_id: generic_jsonl`) runs the same online GRPO loop over arbitrary JSONL prompts + `RewardPlugin` (e.g. Query Understanding) and scores from its own live/logged `Pass rate` or continuous `Mean reward` (`MEAN_REWARD_RE`, supporting both `Mean reward: X` and bracketed `[... mean_reward=X]`) rather than Conductor routing `bare_eval`. For local MLX generation (`astrarl/rollout.py`), `MLXRolloutBackend` prefills the shared prompt KV cache once (`make_prompt_cache`) and decodes all `K` group rollouts in a single Metal pass via `mlx_lm.generate.batch_generate` (with automatic fallback to serial generation). Routing, generic, and trajectory GRPO support within-group advantages (`baseline_mode="group_mean"`), non-negative Schulman k3 KL tethering (`kl_beta`, anchored to a frozen warm-start snapshot via `lora_io.snapshot_trainable`/`install_trainable` swapped once per step), multi-epoch PPO clipping (`ppo_epochs >= 2`), and multi-prompt gradient accumulation (`prompts_per_step`). Agent GRPO (`agrpo`) is **online multi-turn** tool RL: K same-task trajectories in AgentGym text (or e2e stubs), trajectory-level reward, GRPO over assistant turns — not routing `score_completion`. DPO is **offline** preference learning via AstraTune (`mlx_dpo`): the same oracle labels chosen/rejected pairs, then a preference loss trains on that set (no policy-gradient step on live rollouts). RLCD (AstraTune `mlx_rlcd`) trains a calibrated distribution over declared option strings after `Answer:` with a Brier (or log) score; Choice-facing runs use fixed `--cases` JSONL (offline data) with empty-rationale stage 1 to match live readout. Live Choice endpoints that post an empty rationale should use recipes with `empty_rationale: true`.
 
 **Decision foundation approach** (Astra recipes dispatch only): public HF cases and/or product exporters → `decision_cases` JSONL → foundation LoRA → optional continue → specialize/focus → live RLCD readout. Product recipes may also one-shot from-scratch or routing-only RLCD. Promote rules live in the product’s decision data docs.
 
@@ -293,7 +293,7 @@ flowchart LR
     Paths["finetune_dir / python_bin / astra_pkg_root"]
     Tail["_tail_remote_metrics"]
     Mirror["filter + emit_log"]
-    Metrics["metric extractors + emit_metric"]
+    Metrics["metric extractors (pass_rate / mean_reward / loss) + emit_metric"]
     Life["orchestrator emit_status"]
     JSONL[telemetry.jsonl]
     WS["WS /ws/missions/id/telemetry"]
@@ -367,7 +367,7 @@ Both entry points share one pipeline: **`POST /missions`** (Command Center goal 
 |---|---|---|
 | **Goal (mission prompt)** | `Mission.goal` (from create body or canonicalized from recipe description + target) | Human intent: env/product, algorithm, target. Lead Agent reads this. Explicit `use_case: <module>` / `--use-case <module>` markers bind the product without a separate field. |
 | **Recipe** | Disk YAML / DB record | Known-good **training knobs** for a worker: `task_type`, adapter paths, LoRA, `finetune_dir` / `python_bin` / `astra_pkg_root`, epochs, ceilings. Optional `dataset_id`/`dataset_rev`, `eval_suite`/`suite_rev`, multi-`stages`. Does **not** own the product plugin name. Astra `recipes/` is **platform-only** (Snake/Tetris/2048/Rubik/MinAtar/…); product packs (e.g. Ensemble `astra_recipes/`) are discovered via `ASTRA_PRODUCT_RECIPES=use_case:/path` after the platform dir. |
-| **`task_type`** | Create body, recipe, or inferred from goal keywords | Worker key (`rl`, `dpo`, `grpo`, …) → sandbox / preflight / which facade CLI. |
+| **`task_type`** | Create body, recipe, or inferred from goal keywords | Worker key (`rl`, `dpo`, `grpo`, …) → sandbox / hard preflight (blocks reachable missing remote packages with `./scripts/sync_mini_pkg.sh` hint) / which facade CLI. |
 | **`use_case` (product)** | Bound at **create** → `plan.hyperparameters.use_case` → baked `--use-case` | Importable `UseCasePlugin` module (e.g. Ensemble → `ensemble`). See resolution order below. |
 | **`dataset_id@rev`** | Recipe → plan stamp (AstraData) | Versioned fuel; create/preflight bind paths (e.g. HSTU ML-1M). |
 | **`suite_id@rev`** | Recipe `eval_suite`/`suite_rev` → plan stamp (AstraEval) | Authoritative score + ceiling; FailSlice → optional `focus_cases`. |
@@ -383,6 +383,8 @@ flowchart LR
   Mission[Mission_row_DB]
   Run[POST_agent_missions_run]
   Loop[LoopStateMachine]
+  Preflight{"Preflight fatal failure?"}
+  Abort["FAILED (preflight_failed)"]
   PlanMode{"Recipe single-stage finetune iter 0?"}
   Bypass["_apply_finetune_recipe_plan (bypass Lead HP invention)"]
   LeadPlan["Lead Agent + Critic"]
@@ -396,7 +398,9 @@ flowchart LR
   Mission --> Run
   Dispatch -->|"auto_start"| Loop
   Run --> Loop
-  Loop --> PlanMode
+  Loop --> Preflight
+  Preflight -->|"yes"| Abort
+  Preflight -->|"no"| PlanMode
   PlanMode -->|"yes"| Bypass --> Codegen
   PlanMode -->|"no"| LeadPlan --> Codegen
   Codegen --> Host

@@ -50,6 +50,10 @@ from backend.loop.pivots import PivotEngine
 from backend.models.manifest import RequirementManifest
 from backend.agent.critic_agent import CriticAgent, MAX_REVISIONS as CRITIC_MAX_REVISIONS
 from backend.services.manifest_generator import generate_manifest, _LOWER_IS_BETTER
+from astratune.stdout_contract import (
+    MEAN_REWARD_RE as _MEAN_REWARD_RE,
+    extract_mean_reward as _extract_mean_reward,
+)
 from backend.services.preflight import PreflightChecker
 from backend.services import mission_state, session_summary
 from backend.config import settings
@@ -556,6 +560,27 @@ class LoopStateMachine:
             event_type="success" if preflight.passed else "warn",
             value=preflight.summary(),
         )
+        if not resume_existing_sandbox and getattr(preflight, "fatal_failures", None):
+            fatal_details = "; ".join(
+                f"{c.get('name', 'check')}: {c.get('detail', 'failed')}"
+                for c in preflight.fatal_failures
+            )
+            logger.error(
+                "LoopStateMachine: fatal pre-flight failure mission=%s — %s",
+                mission_id, fatal_details,
+            )
+            await emit_status(
+                mission_id,
+                "Pre-flight blocked launch",
+                event_type="error",
+                value=fatal_details,
+            )
+            await self._transition(
+                mission_id,
+                MissionStatus.FAILED,
+                error_log=f"preflight_failed: {fatal_details}",
+            )
+            return
 
         # Local, in-loop copy of the dpo/grpo warm-start adapter to chain into the
         # next iteration's --adapter — mirrors best_policy_kwargs/pivot_count below:
@@ -1194,6 +1219,16 @@ class LoopStateMachine:
                     for hk in ("hr_at_10", "ndcg_at_10", "train_loss", "loss"):
                         if hk in sandbox_metrics:
                             current_metrics[hk] = sandbox_metrics[hk]
+                if plan.get("task_type") in _FINETUNE_REMOTE_TASK_TYPES:
+                    getattr(self, "_live_mean_reward_step", {}).pop(mission_id, None)
+                    _live_mr = getattr(self, "_live_mean_reward_best", {}).pop(mission_id, None)
+                    if _live_mr is None:
+                        _live_mr = self._mean_reward_from_log(mission_id)
+                    if _live_mr is not None:
+                        _prev_mr = current_metrics.get("mean_reward")
+                        current_metrics["mean_reward"] = (
+                            max(float(_prev_mr), _live_mr) if _prev_mr is not None else _live_mr
+                        )
 
                 # For non-mean_reward goal metrics: run dedicated eval episodes if the
                 # benchmark didn't supply the value, then always write to telemetry so the
@@ -1533,6 +1568,17 @@ class LoopStateMachine:
                         logger.info(
                             "LoopStateMachine: goal metric mission=%s %s=%.3f iter=%d",
                             mission_id, metric_name, goal_val, current_iteration,
+                        )
+                elif metric_name == "mean_reward" and plan.get("task_type") in _FINETUNE_REMOTE_TASK_TYPES:
+                    goal_val = current_metrics.get("mean_reward")
+                    if goal_val is not None:
+                        _raw_goal_val = float(goal_val)
+                        await self._append_telemetry_metric(
+                            mission_id, "mean_reward", _raw_goal_val, current_iteration
+                        )
+                        logger.info(
+                            "LoopStateMachine: goal metric mission=%s mean_reward=%.4f iter=%d",
+                            mission_id, _raw_goal_val, current_iteration,
                         )
 
                 _current_policy_kwargs = plan.get("hyperparameters", {}).get("policy_kwargs")
@@ -4394,6 +4440,21 @@ class LoopStateMachine:
                     best = val
         return best
 
+    def _mean_reward_from_log(self, mission_id: str) -> Optional[float]:
+        """Highest ``Mean reward: X`` / ``[... mean_reward=X]`` scraped from sandbox.log."""
+        log_path = self._sandbox.get_log_path(mission_id) if self._sandbox else ""
+        if not log_path or not os.path.isfile(log_path):
+            log_path = os.path.join(settings.data_path, "missions", mission_id, "sandbox.log")
+        if not os.path.isfile(log_path):
+            return None
+        best: Optional[float] = None
+        with open(log_path, "r", errors="replace") as f:
+            for match in _MEAN_REWARD_RE.finditer(f.read()):
+                val = _extract_mean_reward(match)
+                if best is None or val > best:
+                    best = val
+        return best
+
     def _embed_triplet_acc_from_log(self, mission_id: str) -> Optional[float]:
         """Best Triplet accuracy scraped from the local sandbox.log (Phase 6a)."""
         return self._local_acc_from_log(mission_id, _TRIPLET_ACC_RE)
@@ -4869,6 +4930,26 @@ class LoopStateMachine:
             if prev_best is None or pct / 100.0 > prev_best:
                 self._live_pass_rate_best[mission_id] = pct / 100.0
             pass_rate_step += 1
+
+        # Continuous reward tasks (e.g. generic GRPO / Query Understanding) print
+        # ``Mean reward: 0.423`` or ``Pass rate: 0.0% (0/48) [QU mean_reward=0.423]``.
+        # Emit a first-class ``mean_reward`` series so charts and goal evals track
+        # continuous progress even when binary pass_rate is flat.
+        for match in _MEAN_REWARD_RE.finditer(new_output):
+            mr_val = _extract_mean_reward(match)
+            if not hasattr(self, "_live_mean_reward_step"):
+                self._live_mean_reward_step: dict = {}
+            mr_step = self._live_mean_reward_step.get(mission_id, 1)
+            await emit_metric(
+                mission_id, "mean_reward", mr_val,
+                step=mr_step, iteration=current_iteration,
+            )
+            self._live_mean_reward_step[mission_id] = mr_step + 1
+            if not hasattr(self, "_live_mean_reward_best"):
+                self._live_mean_reward_best: dict = {}
+            prev_mr = self._live_mean_reward_best.get(mission_id)
+            if prev_mr is None or mr_val > prev_mr:
+                self._live_mean_reward_best[mission_id] = mr_val
 
         active_t = (plan.get("active_task_type") if task_type == "post-training" and plan else task_type) or task_type
         if active_t == "embed":

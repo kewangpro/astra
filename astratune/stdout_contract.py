@@ -29,6 +29,11 @@ Metric contracts (required for charts / goal)
 * ``Reward rate: X.X% (n/total)`` — AstraPreTrain RPT held-out prefix accuracy
   (goal ``reward_rate``; ``_REWARD_RATE_RE``). RPT also prints ``Eval every N steps``
   and per-step ``Step {i}/{n} | loss={float} | …`` (same pipe shape as GRPO).
+* ``Mean reward: {float}`` / ``Baseline mean reward: {float}`` /
+  ``[... mean_reward={float}]`` — continuous-reward tasks (e.g. generic GRPO /
+  Query Understanding) whose primary signal is a continuous mean reward rather
+  than binary exact-match ``Pass rate:``. Tailed as ``mean_reward`` by
+  ``LoopStateMachine``.
 
 Recommended banners (mirrored as log; not a visibility gate)
 ------------------------------------------------------------
@@ -54,10 +59,16 @@ primary ``Pass rate:`` / ``Baseline:`` / ``Baseline pass rate:`` line
 """
 from __future__ import annotations
 
+import re
+
 # Documented markers — importable for tests / greps.
 BASELINE_PREFIX = "Baseline:"
 BASELINE_PASS_RATE_PREFIX = "Baseline pass rate:"
 PASS_RATE_PREFIX = "Pass rate:"
+MEAN_REWARD_PREFIX = "Mean reward:"
+MEAN_REWARD_RE = re.compile(
+    r"(?im)(?:^(?:Baseline\s+)?Mean reward:\s*(-?[\d.]+)|\[(?:[^\]]*\s)?mean_reward=(-?[\d.]+)\])"
+)
 STEP_LOSS_RE = r"Step \d+/\d+ .*?loss=-?[\d.]+"
 GRPO_STEP_LOSS_RE = r"Step \s*\d+/\d+\s*\|\s*loss=-?[\d.]+"
 ITER_TRAIN_LOSS_RE = r"Iter \d+: Train loss "
@@ -66,6 +77,17 @@ ITER_TRAIN_LOSS_RE = r"Iter \d+: Train loss "
 def format_pass_rate(label: str, rate: float, n_pass: int, n_total: int) -> str:
     """``label`` is ``Baseline``, ``Baseline pass rate``, or ``Pass rate`` (no trailing colon)."""
     return f"{label}: {rate:.1%} ({n_pass}/{n_total})"
+
+
+def format_mean_reward(label: str, value: float) -> str:
+    """``label`` is ``Mean reward`` or ``Baseline mean reward`` (no trailing colon)."""
+    return f"{label}: {value:.4f}"
+
+
+def extract_mean_reward(match: re.Match[str]) -> float:
+    """Extract float value from a ``MEAN_REWARD_RE`` match."""
+    raw = match.group(1) if match.group(1) is not None else match.group(2)
+    return float(raw)
 
 
 def format_step_loss(step: int, total_steps: int, loss: float, elapsed_s: float) -> str:

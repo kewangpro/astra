@@ -28,11 +28,14 @@ pre-training milestones are tracked in [IMPLEMENT.md](IMPLEMENT.md).
 
 ### Open gaps (ranked)
 
-**P0 — async & latency.** Peers overlap generation with training (NeMo-RL’s async
-subsystem; verl experimental; OpenRLHF second path). Agent GRPO on Mini is still
-sync collect-then-train and latency-bound. **Next win:** overlap next-group
-generation with the update, or packed multi-trajectory batches — single-machine
-first, no Ray required.
+**P0 — async & multi-prompt latency.** Peers overlap generation with training
+(NeMo-RL’s async subsystem; verl experimental; OpenRLHF). `grpo` / `agrpo` on
+Mini still collect one prompt group at a time and block generation while LoRA
+backward runs. **Unimplemented wins (single-machine first, no Ray required):**
+- Pack `prompts_per_step × K` completions into a single batched rollout pass when
+  `prompts_per_step > 1`.
+- Overlap next-group generation with the current step’s LoRA backward/optimizer
+  update (or async rollout worker feeding a bounded queue).
 
 **P0 — agentic / multi-turn fidelity & G-RFT synthesis.** Peers race on TITO, R3,
 prefix reuse, and server-owned tokenization. `agrpo` still lacks token-accurate
@@ -61,15 +64,20 @@ SGLang/vLLM only when on CUDA — not on Mini MLX.
 multi-reward are not. Add only variants that move routing or `agrpo` metrics —
 do not mirror verl’s full catalog.
 
+**P1 — experiment parity & pre-training eval suites.** Runs still lack a
+self-contained reproducibility manifest and formal `AstraEval` suites for
+CPT/RPT. **Unimplemented wins:**
+- Emit a per-run `experiment_manifest.json` (git SHA, resolved recipe/HP,
+  `dataset_id@rev`, `eval_suite@rev`, warm-start adapter lineage, step-metrics
+  summary) so Mini runs compare cleanly to published DAPO/GRPO baselines and
+  regressions bisect cleanly.
+- Add formal `AstraEval` suites for continued pre-training (`cpt_perplexity` on
+  fixed held-out shards + `rpt_prefix` suite registration beyond stdout regexes).
+
 **P2 — scale path.** No FSDP / Megatron / multi-GPU story (intentional for
 Apple-first). If cloud NVIDIA is adopted: wrap **verl** or **NeMo-RL** as a
 remote `learner_id` (e.g. `cuda_grpo_verl`) with checkpoint sync — same SSH
 pattern as Mini — do **not** reimplement HybridFlow inside `astrarl/`.
-
-**P2 — experiment parity.** Mission HUD is strong for ops; peers publish
-Hydra-like configs + step curves for paper baselines. Emit a recipe dump + GRPO
-step-metrics artifact so Mini runs compare cleanly to published DAPO/GRPO
-numbers.
 
 ### What not to copy
 
@@ -84,8 +92,10 @@ numbers.
 
 | Horizon | Work | Borrow from |
 |---|---|---|
-| **Next** | Async group overlap + token-accurate turn credit for `agrpo`; live frozen-generator G-RFT harvest runner + LLM fact aligner feeding `AstraTune` SFT | NeMo-Gym / async GRPO / TITO; G-RFT (arXiv:2612.14636) |
-| **Later** | Optional `cuda_grpo_verl` remote worker | verl as engine, ASTRA as orchestrator |
+| **Next** | Multi-prompt packed rollout (`prompts_per_step × K`) + async group overlap with LoRA backward on Mini | Async GRPO / continuous batching |
+| **Next** | Live frozen-generator G-RFT harvest runner + recipe feeding `AstraTune` SFT; optional LLM semantic fact aligner; `agrpo` canonical trajectory emit + token-accurate turn credit | G-RFT (arXiv:2612.14636); NeMo-Gym / TITO |
+| **Next** | Per-run `experiment_manifest.json` reproducibility dump + formal `AstraEval` `cpt_perplexity` / `rpt_prefix` suites | Hydra experiment manifests |
+| **Later** | Optional `cuda_grpo_verl` remote worker; optional Ray/multi-SSH RL scheduler | verl as engine, ASTRA as orchestrator |
 
 ---
 

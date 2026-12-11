@@ -43,6 +43,17 @@ class TestPreflightResult:
         result = PreflightResult(passed=True, checks=[])
         assert result.summary() == "0/0 checks passed"
 
+    def test_fatal_failures_filters_only_failed_fatal_checks(self):
+        result = PreflightResult(
+            passed=False,
+            checks=[
+                {"name": "ok_fatal", "passed": True, "fatal": True, "detail": ""},
+                {"name": "warn_only", "passed": False, "detail": "soft"},
+                {"name": "hard_fail", "passed": False, "fatal": True, "detail": "missing pkg"},
+            ],
+        )
+        assert [c["name"] for c in result.fatal_failures] == ["hard_fail"]
+
 
 # ── _check_packages ───────────────────────────────────────────────────────────
 
@@ -164,9 +175,21 @@ class TestCheckRemotePlatformImports:
             )()
             out = PreflightChecker._check_remote_platform_imports("grpo")
         assert out["passed"] is False
+        assert out.get("fatal") is True
+        assert "sync_mini_pkg.sh" in out["detail"]
         assert "DESIGN.md" in out["detail"]
         assert "pip install -e" in out["detail"]
         assert "astratune" in out["detail"]
+
+    def test_cpt_and_rpt_check_astrapretrain_import(self, monkeypatch):
+        monkeypatch.setattr("backend.services.preflight.settings.sandbox_host", "mac-mini.local")
+        for tt in ("cpt", "rpt"):
+            with patch("backend.services.preflight.subprocess.run") as run:
+                run.return_value = type("R", (), {"returncode": 0, "stdout": "", "stderr": ""})()
+                out = PreflightChecker._check_remote_platform_imports(tt)
+            assert out["passed"] is True
+            cmd = run.call_args.args[0][2]
+            assert "astrapretrain" in cmd
 
     def test_unreachable_host_does_not_block(self, monkeypatch):
         monkeypatch.setattr("backend.services.preflight.settings.sandbox_host", "mac-mini.local")
@@ -208,6 +231,8 @@ class TestCheckRemoteAstraPkgRoot:
             run.return_value = type("R", (), {"returncode": 0, "stdout": "no\n", "stderr": ""})()
             out = PreflightChecker._check_remote_astra_pkg_root("grpo")
         assert out["passed"] is False
+        assert out.get("fatal") is True
+        assert "sync_mini_pkg.sh" in out["detail"]
         assert "astra_pkg_root" in out["detail"] or "ASTRA_PKG_ROOT" in out["detail"]
         assert "rsync" in out["detail"] or "DESIGN.md" in out["detail"]
 
@@ -217,4 +242,51 @@ class TestCheckRemoteAstraPkgRoot:
                    side_effect=RuntimeError("ssh timeout")):
             out = PreflightChecker._check_remote_astra_pkg_root("agrpo")
         assert out["passed"] is True
+        assert not out.get("fatal")
         assert "unreachable" in out["detail"]
+
+
+class TestStateMachinePreflightGate:
+    @pytest.mark.asyncio
+    async def test_fatal_preflight_aborts_before_sandbox_launch(self):
+        from unittest.mock import AsyncMock, MagicMock
+        from backend.loop.state_machine import LoopStateMachine
+        from backend.models import MissionStatus
+
+        sm = LoopStateMachine(
+            MagicMock(), MagicMock(), MagicMock(), MagicMock(), None, MagicMock()
+        )
+        fake_mission = MagicMock(
+            id="m-fatal-pf",
+            task_type="cpt",
+            target_metric={"eval_loss": 2.0},
+            last_checkpoint_path=None,
+            best_metric_iteration=None,
+            best_metric_value=None,
+        )
+        sm._load_mission = AsyncMock(return_value=fake_mission)
+        sm._cancel_stale_gates = AsyncMock()
+        sm._transition = AsyncMock()
+        sm._preflight = MagicMock()
+        sm._preflight.run.return_value = PreflightResult(
+            passed=False,
+            checks=[
+                {
+                    "name": "remote_platform_imports",
+                    "passed": False,
+                    "fatal": True,
+                    "detail": "No module named 'astrapretrain'. Run `./scripts/sync_mini_pkg.sh`",
+                }
+            ],
+        )
+
+        with patch("backend.loop.state_machine.emit_status", new_callable=AsyncMock) as emit:
+            await sm.run("m-fatal-pf")
+
+        sm._transition.assert_awaited_once()
+        args, kwargs = sm._transition.call_args
+        assert args[0] == "m-fatal-pf"
+        assert args[1] == MissionStatus.FAILED
+        assert "preflight_failed:" in kwargs["error_log"]
+        assert "sync_mini_pkg.sh" in kwargs["error_log"]
+        assert any(c.kwargs.get("event_type") == "error" for c in emit.call_args_list)

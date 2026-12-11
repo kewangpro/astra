@@ -4,6 +4,8 @@ Platform-owned: Use cases import from ``astrarl.rollout``.
 """
 from __future__ import annotations
 
+import copy
+import importlib
 import json
 import urllib.error
 import urllib.request
@@ -23,12 +25,165 @@ class RolloutBackend(Protocol):
         ...
 
 
-class MLXRolloutBackend:
-    """Wraps ``mlx_lm.generate`` (default GRPO path)."""
+def _clone_prompt_cache(cache: list[Any]) -> Optional[list[Any]]:
+    """Clone a per-layer MLX prompt cache so each rollout has independent state.
 
-    def __init__(self, model: Any, tokenizer: Any) -> None:
+    Returns ``None`` if any layer cache cannot be cloned safely (for example an
+    exotic hybrid cache without ``from_state`` or deepcopy support).
+    """
+    cloned: list[Any] = []
+    for layer_cache in cache:
+        cls = type(layer_cache)
+        if hasattr(cls, "from_state") and hasattr(layer_cache, "state") and hasattr(layer_cache, "meta_state"):
+            try:
+                cloned.append(cls.from_state(layer_cache.state, layer_cache.meta_state))
+                continue
+            except Exception:
+                pass
+        try:
+            cloned.append(copy.deepcopy(layer_cache))
+        except Exception:
+            return None
+    return cloned
+
+
+def _prefill_prompt_cache(
+    model: Any,
+    prompt_ids: list[int],
+    *,
+    prefill_step_size: int = 512,
+) -> Optional[list[Any]]:
+    """Prefill ``prompt_ids[:-1]`` once into a fresh MLX KV cache.
+
+    Leaves the final prompt token un-prefilled so downstream ``batch_generate``
+    or ``mlx_lm.generate`` produces the exact next-token logits for position
+    ``len(prompt_ids) - 1`` while reusing all preceding KV states.
+    """
+    if len(prompt_ids) <= 1:
+        return None
+    try:
+        import mlx.core as mx
+        cache_mod = importlib.import_module("mlx_lm.models.cache")
+        make_prompt_cache = getattr(cache_mod, "make_prompt_cache", None)
+        if make_prompt_cache is None:
+            return None
+        base_cache = make_prompt_cache(model)
+        prefix = prompt_ids[:-1]
+        step = max(1, int(prefill_step_size))
+        for start in range(0, len(prefix), step):
+            chunk = mx.array([prefix[start : start + step]])
+            model(chunk, cache=base_cache)
+            mx.eval([c.state for c in base_cache if hasattr(c, "state")])
+        return base_cache
+    except Exception:
+        return None
+
+
+class MLXRolloutBackend:
+    """Wraps ``mlx_lm`` generation (default GRPO / RPT path).
+
+    When generating ``n > 1`` completions for the same prompt:
+    1. Prefills the shared prompt prefix KV cache once (when ``reuse_prompt_cache``
+       is enabled and supported by the model/cache).
+    2. Decodes all ``n`` completions in one batched Metal pass via
+       ``mlx_lm.generate.batch_generate`` (when ``batched`` is enabled and
+       available in ``mlx_lm``).
+    3. Falls back cleanly to KV-cache-reused serial ``mlx_lm.generate`` and
+       finally to plain serial ``mlx_lm.generate`` on any incompatibility.
+    """
+
+    def __init__(
+        self,
+        model: Any,
+        tokenizer: Any,
+        *,
+        batched: bool = True,
+        reuse_prompt_cache: bool = True,
+        prefill_step_size: int = 512,
+    ) -> None:
         self.model = model
         self.tokenizer = tokenizer
+        self.batched = bool(batched)
+        self.reuse_prompt_cache = bool(reuse_prompt_cache)
+        self.prefill_step_size = max(1, int(prefill_step_size))
+
+    def _encode_prompt(self, prompt: str) -> Optional[list[int]]:
+        encode = getattr(self.tokenizer, "encode", None)
+        if not callable(encode):
+            return None
+        try:
+            ids = encode(prompt)
+            return list(ids) if ids else None
+        except Exception:
+            return None
+
+    def _try_batch_generate(
+        self,
+        prompt_ids: list[int],
+        *,
+        n: int,
+        max_tokens: int,
+        sampler: Any,
+        base_cache: Optional[list[Any]],
+    ) -> Optional[list[str]]:
+        try:
+            gen_mod = importlib.import_module("mlx_lm.generate")
+        except Exception:
+            return None
+        batch_generate = getattr(gen_mod, "batch_generate", None)
+        if batch_generate is None or not hasattr(self.tokenizer, "eos_token_ids"):
+            return None
+
+        prompt_caches: Optional[list[list[Any]]] = None
+        batch_prompts: list[list[int]] = [prompt_ids] * n
+        if base_cache is not None and len(prompt_ids) > 1:
+            clones: list[list[Any]] = []
+            for _ in range(n):
+                cloned = _clone_prompt_cache(base_cache)
+                if cloned is None:
+                    clones = []
+                    break
+                clones.append(cloned)
+            if len(clones) == n:
+                prompt_caches = clones
+                batch_prompts = [prompt_ids[-1:]] * n
+
+        try:
+            kwargs: dict[str, Any] = {
+                "max_tokens": max_tokens,
+                "sampler": sampler,
+                "verbose": False,
+            }
+            if prompt_caches is not None:
+                kwargs["prompt_caches"] = prompt_caches
+            resp = batch_generate(
+                self.model,
+                self.tokenizer,
+                batch_prompts,
+                **kwargs,
+            )
+            texts = getattr(resp, "texts", None)
+            if isinstance(texts, list) and len(texts) == n:
+                return [(t or "").strip() for t in texts]
+        except Exception:
+            # If prefilled caches triggered a model-specific incompatibility,
+            # retry uncached batch_generate before falling back to serial.
+            if prompt_caches is not None:
+                try:
+                    resp = batch_generate(
+                        self.model,
+                        self.tokenizer,
+                        [prompt_ids] * n,
+                        max_tokens=max_tokens,
+                        sampler=sampler,
+                        verbose=False,
+                    )
+                    texts = getattr(resp, "texts", None)
+                    if isinstance(texts, list) and len(texts) == n:
+                        return [(t or "").strip() for t in texts]
+                except Exception:
+                    return None
+        return None
 
     def generate(
         self,
@@ -39,21 +194,72 @@ class MLXRolloutBackend:
         max_tokens: int,
     ) -> list[str]:
         import mlx.core as mx
-        from mlx_lm.generate import generate as mlx_generate
+        gen_mod = importlib.import_module("mlx_lm.generate")
+        mlx_generate = gen_mod.generate
         from mlx_lm.sample_utils import make_sampler
 
+        n = max(1, int(n))
         sampler = make_sampler(temp=temperature)
+
+        prompt_ids = self._encode_prompt(prompt) if n > 1 else None
+        base_cache: Optional[list[Any]] = None
+        if n > 1 and prompt_ids and self.reuse_prompt_cache:
+            base_cache = _prefill_prompt_cache(
+                self.model,
+                prompt_ids,
+                prefill_step_size=self.prefill_step_size,
+            )
+
+        if n > 1 and prompt_ids and self.batched:
+            batched_out = self._try_batch_generate(
+                prompt_ids,
+                n=n,
+                max_tokens=max_tokens,
+                sampler=sampler,
+                base_cache=base_cache,
+            )
+            if batched_out is not None:
+                mx.clear_cache()
+                return batched_out
+
         completions: list[str] = []
         for _ in range(n):
+            cloned_cache = (
+                _clone_prompt_cache(base_cache)
+                if (base_cache is not None and prompt_ids and len(prompt_ids) > 1)
+                else None
+            )
             try:
-                text = mlx_generate(
-                    self.model,
-                    self.tokenizer,
-                    prompt=prompt,
-                    max_tokens=max_tokens,
-                    sampler=sampler,
-                    verbose=False,
-                )
+                if cloned_cache is not None and prompt_ids is not None:
+                    try:
+                        text = mlx_generate(
+                            self.model,
+                            self.tokenizer,
+                            prompt=prompt_ids[-1:],
+                            prompt_cache=cloned_cache,
+                            max_tokens=max_tokens,
+                            sampler=sampler,
+                            verbose=False,
+                        )
+                    except TypeError:
+                        # Older mlx_lm without prompt_cache kwarg
+                        text = mlx_generate(
+                            self.model,
+                            self.tokenizer,
+                            prompt=prompt,
+                            max_tokens=max_tokens,
+                            sampler=sampler,
+                            verbose=False,
+                        )
+                else:
+                    text = mlx_generate(
+                        self.model,
+                        self.tokenizer,
+                        prompt=prompt,
+                        max_tokens=max_tokens,
+                        sampler=sampler,
+                        verbose=False,
+                    )
                 completions.append(text.strip())
             except (IndexError, KeyError):
                 completions.append("")
@@ -158,12 +364,19 @@ def make_rollout_backend(
     base_url: str = "",
     api_key: str = "",
     openai_model: str = "default",
+    batched: bool = True,
+    reuse_prompt_cache: bool = True,
 ) -> RolloutBackend:
     k = (kind or "mlx").lower().strip()
     if k in ("mlx", "local"):
         if model is None or tokenizer is None:
             raise ValueError("MLXRolloutBackend requires model and tokenizer")
-        return MLXRolloutBackend(model, tokenizer)
+        return MLXRolloutBackend(
+            model,
+            tokenizer,
+            batched=batched,
+            reuse_prompt_cache=reuse_prompt_cache,
+        )
     if k in ("openai", "openai_compat", "http", "vllm"):
         if not base_url:
             raise ValueError("OpenAICompatRolloutBackend requires base_url")

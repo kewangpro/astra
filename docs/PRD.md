@@ -133,7 +133,8 @@ Manual ML training is repetitive and error-prone. Engineers often spend hours:
 - **Facade dispatch**: canned `astratune.make` / `astrarl.make` / `astrapretrain.make(..., use_execv=True)` wrappers bake `finetune_dir` / `python_bin` / `astra_pkg_root` / `use_case` and replace the process image with `python -m astrarl.cli` / `astratune.cli` / `astrapretrain.cli`. RPT with an empty use-case uses the platform parser.
 - **Zero-Orphan Process Execution**: `os.execv` keeps SSHSandbox PID tracking on the real trainer.
 - **Dynamic Validation Batch-Clamping**: Automatically adjusts validation batch sizes so `effective_batch_size <= min(train_size, val_size)`, preventing MLX batch underflow exceptions on small datasets.
-- **Live SSH Telemetry Tailing**: Real-time parsing of remote training logs over SSH, streaming loss curves directly to the dashboard HUD.
+- **Live SSH Telemetry Tailing & Hard Preflight**: Real-time parsing of remote training logs over SSH, streaming `loss`, `pass_rate`, `reward_rate`, and continuous `mean_reward` curves directly to the dashboard HUD. Reachable-host preflight failures on missing remote platform packages abort launch cleanly (`preflight_failed`) before burning sandbox retries, with `./scripts/sync_mini_pkg.sh` provided to sync `~/astra-pkg`.
+- **Batched MLX Rollouts**: `MLXRolloutBackend` prefills the shared prompt KV cache once (`make_prompt_cache`) and decodes all `K` group completions in one Metal pass via `mlx_lm.generate.batch_generate` (with automatic fallback to serial generation).
 
 ### 4.20. SFT-to-DPO Multi-Stage Pipeline Chaining & LoRA Auto-Detection
 - Multi-stage post-training pipeline connecting SFT syntax learning directly to DPO preference alignment across discrete mission stages.

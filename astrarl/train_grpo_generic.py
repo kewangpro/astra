@@ -16,6 +16,29 @@ from typing import Any
 from astrarl.grpo_math import grpo_loss_single, ref_log_prob
 from astrarl.mlx_grpo_step import collect_group
 from astrarl.rollout import make_rollout_backend, resolve_clip_epsilons
+from astratune.stdout_contract import format_mean_reward
+
+
+def _extract_eval_score(raw: Any, *, is_baseline: bool = False) -> float | None:
+    """Normalize ``hooks.maybe_eval`` output (numeric scalar or metrics dict).
+
+    Continuous-reward tasks (e.g. Query Understanding) may return either a raw
+    float or a dict containing ``mean_reward`` (optionally alongside
+    ``pass_rate``). When a dict carries ``mean_reward``, also print the
+    canonical ``Mean reward:`` stdout line for Orchestrator SSH tailing.
+    """
+    if isinstance(raw, (int, float)) and not isinstance(raw, bool):
+        return float(raw)
+    if isinstance(raw, dict):
+        if isinstance(raw.get("mean_reward"), (int, float)):
+            mr = float(raw["mean_reward"])
+            label = "Baseline mean reward" if is_baseline else "Mean reward"
+            print(format_mean_reward(label, mr))
+            return mr
+        for key in ("score", "pass_rate"):
+            if isinstance(raw.get(key), (int, float)):
+                return float(raw[key])
+    return None
 
 
 def load_jsonl_cases(path: Path) -> list[dict[str, Any]]:
@@ -113,8 +136,7 @@ def run_grpo_generic_train(args, hooks) -> dict[str, Any]:
     if hasattr(hooks, "maybe_eval"):
         model.eval()
         base_score = hooks.maybe_eval(model, tokenizer, args, 0)
-        if isinstance(base_score, (int, float)):
-            base_score_val = float(base_score)
+        base_score_val = _extract_eval_score(base_score, is_baseline=True)
     seed_best, best_score = should_seed_best_at_baseline(best_dir, base_score_val)
     if seed_best and hasattr(hooks, "save_final_adapter"):
         hooks.save_final_adapter(model, best_dir, args)
@@ -236,9 +258,9 @@ def run_grpo_generic_train(args, hooks) -> dict[str, Any]:
             )
         if hasattr(hooks, "maybe_eval") and step % max(1, int(getattr(args, "steps_per_eval", 25))) == 0:
             model.eval()
-            score = hooks.maybe_eval(model, tokenizer, args, step)
-            if isinstance(score, (int, float)) and (best_score is None or float(score) > best_score):
-                best_score = float(score)
+            score = _extract_eval_score(hooks.maybe_eval(model, tokenizer, args, step))
+            if score is not None and (best_score is None or score > best_score):
+                best_score = score
                 if hasattr(hooks, "save_final_adapter"):
                     hooks.save_final_adapter(model, best_dir, args)
                     save_best_score(best_dir, best_score)
