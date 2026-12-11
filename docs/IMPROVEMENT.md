@@ -64,6 +64,69 @@ SGLang/vLLM only when on CUDA — not on Mini MLX.
 multi-reward are not. Add only variants that move routing or `agrpo` metrics —
 do not mirror verl’s full catalog.
 
+**P1 — Nemotron open training data (`AstraData` fuel for PreTrain / SFT / RLVR).**
+NVIDIA’s 72 public Hugging Face datasets (`nvidia/` namespace, Dec 10 —
+`https://huggingface.co/blog/nvidia/open-data-behind-nemotron-models`) span
+pretraining (`Nemotron-CC` 9.1T tokens in the 3 Ultra mix, `Nemotron-CC-Math`,
+`Nemotron-Pretraining-Code`), post-training SFT (`Nemotron-Post-Training-Dataset`),
+and 7 NeMo Gym RLVR blends (~338k verifiable prompts: ~25% instruction-following,
+~75% math/coding/agentic tool use). **Unimplemented wins (bounded slices only —
+never mirror full multi-TB shards on MacBook/Mini):**
+- Add bounded HF streaming/slice materializers in `astradata/` (`dataset_id@rev`,
+  with `HF_TOKEN` support for gated subsets and `_hf_placeholder` hydration for
+  raw NeMo Gym RL blends).
+- Wire `Nemotron-CC-Math` / `Nemotron-Pretraining-Code` slices into
+  `astradata/pretrain_corpus.py` as higher-signal `AstraPreTrain` (RPT / CPT)
+  platform corpora beyond `rpt_gsm8k` and `cpt_wikitext`.
+- Add a platform `mlx_grpo_generic` RLVR adapter + recipe over bounded
+  `Nemotron-RL-*` slices (instruction-following / verifiable math & tool use)
+  using `question` / `expected_answer` / verifier tags.
+- Support optional general-capability replay mixing from bounded
+  `Nemotron-Post-Training-Dataset` slices into `AstraTune` SFT runs to reduce
+  catastrophic forgetting on 1B–12B LoRA adapters.
+
+**P1 — Reward-weighted & capability-aware OPD (Nanbeige4.3-3B, Dec 9).**
+Nanbeige4.3-3B (`https://huggingface.co/Nanbeige/Nanbeige4.3-3B`, 33B→3B
+cross-model OPD between SFT and RL; self-reported 50.67 avg across 41
+benchmarks / 67.85 SWE-bench Pro) demonstrates three concrete upgrades missing
+from Astra’s current `mlx_opd` (`astrarl/train_opd.py`, `astrarl/opd_math.py`),
+which today samples uniformly over cases and collapses teacher–student KL to a
+single scalar sequence mean (`mean_reverse_kl`) plus an additive outcome term:
+- **Capability-aware curation (`AstraData`):** pre-score/filter cases (and
+  assistant-turn-sliced multi-turn histories from `astradata/trajectories.py`)
+  to keep prompts where the larger teacher excels and the student struggles
+  (plus failure-recovery / tool-error turns), dropping already-mastered easy
+  cases and noisy unsolvable cases.
+- **Dense token-level reward-weighted OPD (`astrarl/opd_math.py`):** replace
+  sequence-mean reverse-KL with per-token reverse-KL advantages weighted by
+  batch-normalized response-level reward / pairwise judge scores against cached
+  teacher replies so gradient concentrates on error-prone student turns.
+- **Assistant-turn history slicing (Mini 24 GB friendly):** condition fast
+  single-turn student rollouts on curated multi-turn prefixes (and optionally
+  mix thinking / non-thinking contexts) rather than rolling out full multi-turn
+  agent episodes during OPD.
+
+**P1 — OPD / STaR thinking-collapse & context-trust guards (arXiv:2612.17319).**
+*On-Policy Self Distillation As Automatisation* (Green et al., Dec 2026 —
+`https://arxiv.org/abs/2612.17319v1`) shows that privileged-context OPSD causes
+practice-driven **thinking collapse** (strongest when the privileged context is
+the model’s own rollout), with accuracy degradation growing with task difficulty,
+transferring out of domain, and making students inherit blind context trust
+(procedural context reliance / adversarial-context vulnerability). Astra’s
+current `mlx_opd` (`astrarl/train_opd.py`) is cross-model OPD (frozen teacher on
+the same prompt, not privileged-context self-distillation), while `star` uses
+hinted rationalization offline — neither currently monitors CoT collapse or
+context over-trust. **Unimplemented safeguards:**
+- Track mean completion / `<think>` token length per step across `mlx_opd`,
+  `mlx_rpt`, and `mlx_grpo_*` and surface a warning / collapse guard when
+  reasoning length plummets relative to baseline.
+- Add a difficulty-stratified and adversarial/misleading-context robustness slice
+  to `AstraEval` so distillation (`opd` / `distill` / `star`) regressions on hard
+  or OOD/untrusted-context prompts are caught before promotion.
+- If single-model OPSD is ever added for Mini 24 GB memory savings, prohibit
+  feeding the model’s own rollouts as privileged context and require a
+  hard-difficulty + context-robustness eval gate.
+
 **P1 — experiment parity & pre-training eval suites.** Runs still lack a
 self-contained reproducibility manifest and formal `AstraEval` suites for
 CPT/RPT. **Unimplemented wins:**
@@ -86,6 +149,10 @@ pattern as Mini — do **not** reimplement HybridFlow inside `astrarl/`.
   LAN nodes is a separate idea below.)
 - Don’t pull offline DPO/SFT back into AstraRL.
 - Don’t chase 100B+ Megatron until a `cuda_*` remote learner exists.
+- Don’t adopt privileged-context self-rollout OPSD (arXiv:2612.17319) as a drop-in
+  replacement for GRPO or cross-model `mlx_opd` — self-rollout privileged context
+  drives thinking collapse, hard-task/OOD degradation, and inherited context
+  over-trust.
 - Do keep Gym×RL + `astra_plugin` — clearer than most peers’ env story.
 
 ### Suggested roadmap (unimplemented)
@@ -94,6 +161,9 @@ pattern as Mini — do **not** reimplement HybridFlow inside `astrarl/`.
 |---|---|---|
 | **Next** | Multi-prompt packed rollout (`prompts_per_step × K`) + async group overlap with LoRA backward on Mini | Async GRPO / continuous batching |
 | **Next** | Live frozen-generator G-RFT harvest runner + recipe feeding `AstraTune` SFT; optional LLM semantic fact aligner; `agrpo` canonical trajectory emit + token-accurate turn credit | G-RFT (arXiv:2612.14636); NeMo-Gym / TITO |
+| **Next** | Bounded `AstraData` materializers (`HF_TOKEN` + `_hf_placeholder` hydration) for NVIDIA Nemotron open datasets (`Nemotron-CC-Math` RPT/CPT, `Nemotron-RL-*` RLVR for `mlx_grpo_generic`, `Nemotron-Post-Training` SFT replay mix) | NVIDIA Nemotron open data / NeMo Gym |
+| **Next** | Capability-aware teacher-excels/student-struggles curation + per-token reward-weighted OPD + assistant-turn history slicing in `astrarl/train_opd.py` & `opd_math.py` | Nanbeige4.3-3B reward-weighted OPD |
+| **Next** | Thinking-length telemetry + collapse guard across `mlx_opd`/`mlx_rpt`/GRPO and difficulty + misleading-context robustness slice in `AstraEval` | OPSD Automatisation (arXiv:2612.17319) |
 | **Next** | Per-run `experiment_manifest.json` reproducibility dump + formal `AstraEval` `cpt_perplexity` / `rpt_prefix` suites | Hydra experiment manifests |
 | **Later** | Optional `cuda_grpo_verl` remote worker; optional Ray/multi-SSH RL scheduler | verl as engine, ASTRA as orchestrator |
 
