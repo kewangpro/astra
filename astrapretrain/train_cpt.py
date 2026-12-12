@@ -338,4 +338,17 @@ def run_cpt_train(args: Any) -> None:
     with open(meta_path, "w", encoding="utf-8") as fh:
         json.dump(meta, fh, indent=2)
     shutil.copy2(meta_path, os.path.join(best_dir, "checkpoint_metadata.json"))
+    try:
+        from astrarl.experiment_manifest import maybe_write_from_args
+        maybe_write_from_args(
+            args,
+            step_metrics={
+                "best_val_loss": best_loss,
+                "best_iter": best_iter,
+                "val_loss_points": len(tee.val_losses),
+            },
+            extra={"suite_id": "cpt_perplexity", "mask_prompt": False},
+        )
+    except Exception as exc:
+        print(f"experiment_manifest skipped: {exc}", flush=True)
     print(f"CPT complete. Best adapter saved to {best_dir}", flush=True)

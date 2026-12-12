@@ -5,10 +5,11 @@ import json
 from unittest.mock import patch
 
 from astrarl.grpo_math import compute_advantages
-from astrarl.mlx_grpo_step import collect_group
+from astrarl.mlx_grpo_step import AsyncGroupPrefetcher, collect_group, collect_groups
 from astrarl.rollout import (
     OpenAICompatRolloutBackend,
     asymmetric_clip_ratio,
+    generate_many,
     make_rollout_backend,
     resolve_clip_epsilons,
     rewards_are_flat,
@@ -286,3 +287,184 @@ def test_mlx_rollout_plain_serial_fallback_when_no_batch_or_cache(monkeypatch):
     assert out == ["plain", "plain"]
     assert [c["prompt"] for c in gen_calls] == ["hello", "hello"]
     assert all("prompt_cache" not in c["kwargs"] for c in gen_calls)
+
+
+def test_mlx_generate_many_packs_multi_prompt_times_k(monkeypatch):
+    from astrarl.rollout import MLXRolloutBackend
+
+    class _Tok(_FakeTokenizer):
+        def encode(self, prompt: str) -> list[int]:
+            # Distinct ids per prompt so packed shapes are observable.
+            base = 100 if "A" in prompt else 200
+            return [base, base + 1, base + 2]
+
+    batch_calls: list[list[list[int]]] = []
+
+    def fake_batch_generate(model, tokenizer, prompts, **kwargs):
+        batch_calls.append(list(prompts))
+        # 2 prompts × K=3 → 6 texts
+        return type("BatchResp", (), {"texts": [f"t{i}" for i in range(len(prompts))]})()
+
+    _install_mlx_stubs(monkeypatch, batch_generate=fake_batch_generate)
+    backend = MLXRolloutBackend(lambda *a, **k: None, _Tok(), reuse_prompt_cache=False)
+    out = backend.generate_many(["prompt A", "prompt B"], n_per_prompt=3, temperature=0.7, max_tokens=16)
+
+    assert len(out) == 2
+    assert out[0] == ["t0", "t1", "t2"]
+    assert out[1] == ["t3", "t4", "t5"]
+    assert len(batch_calls) == 1
+    assert len(batch_calls[0]) == 6  # prompts_per_step × K
+    assert batch_calls[0][:3] == [[100, 101, 102]] * 3
+    assert batch_calls[0][3:] == [[200, 201, 202]] * 3
+
+
+def test_collect_groups_packed_shapes_and_empty_comp_nan_guard():
+    class _PackedRollout:
+        def __init__(self):
+            self.generate_many_calls = 0
+            self.generate_calls = 0
+
+        def generate(self, prompt, *, n, temperature, max_tokens):
+            self.generate_calls += 1
+            return ["1", "0"][:n]
+
+        def generate_many(self, prompts, *, n_per_prompt, temperature, max_tokens):
+            self.generate_many_calls += 1
+            # Second prompt returns all-empty → empty_completions skip
+            rows = []
+            for i, _p in enumerate(prompts):
+                if i == 1:
+                    rows.append([""] * n_per_prompt)
+                else:
+                    rows.append([str(j % 2) for j in range(n_per_prompt)])
+            return rows
+
+    rollout = _PackedRollout()
+    cases = [{"id": "a"}, {"id": "b"}, {"id": "c"}]
+    paired, ema = collect_groups(
+        rollout=rollout,
+        plugin=_DummyPlugin(),
+        cases=cases,
+        k=2,
+        temperature=1.0,
+        max_tokens=8,
+        reward_ema=0.0,
+        baseline_mode="group_mean",
+    )
+    assert rollout.generate_many_calls == 1
+    assert len(paired) == 3
+    assert not paired[0][1].skipped
+    assert paired[1][1].skipped and paired[1][1].skip_reason == "empty_completions"
+    assert not paired[2][1].skipped
+    assert len(paired[0][1].advantages) == 2
+    assert ema > 0.0
+
+
+def test_generate_many_fallback_without_method():
+    class _OnlyGenerate:
+        def generate(self, prompt, *, n, temperature, max_tokens):
+            return [f"{prompt}-{i}" for i in range(n)]
+
+    out = generate_many(
+        _OnlyGenerate(),  # type: ignore[arg-type]
+        ["p0", "p1"],
+        n_per_prompt=2,
+        temperature=1.0,
+        max_tokens=8,
+    )
+    assert out == [["p0-0", "p0-1"], ["p1-0", "p1-1"]]
+
+
+def test_async_group_prefetcher_bounded_queue():
+    calls = {"n": 0}
+
+    def collect_fn():
+        calls["n"] += 1
+        return {"batch": calls["n"]}
+
+    pref = AsyncGroupPrefetcher(collect_fn, enabled=True, max_pending=1)
+    pref.start()
+    first = pref.take()
+    second = pref.take()
+    pref.close()
+    assert first == {"batch": 1}
+    assert second == {"batch": 2}
+    assert calls["n"] >= 2
+
+
+def test_async_group_prefetcher_disabled_is_sync():
+    calls = {"n": 0}
+
+    def collect_fn():
+        calls["n"] += 1
+        return calls["n"]
+
+    pref = AsyncGroupPrefetcher(collect_fn, enabled=False)
+    assert pref.take() == 1
+    assert pref.take() == 2
+    pref.close()
+    assert calls["n"] == 2
+
+
+def test_async_group_prefetcher_max_steps_and_manual_resubmit():
+    calls = {"n": 0}
+
+    def collect_fn():
+        calls["n"] += 1
+        return calls["n"]
+
+    pref = AsyncGroupPrefetcher(
+        collect_fn,
+        enabled=True,
+        max_pending=1,
+        max_steps=2,
+        auto_resubmit=False,
+    )
+    pref.start()
+    assert pref.take() == 1
+    pref.prefetch_next()
+    assert pref.take() == 2
+    # Exceeding max_steps must not schedule a wasted 3rd job.
+    pref.prefetch_next()
+    pref.close(wait=True)
+    assert calls["n"] == 2
+
+
+def test_mlx_rollout_packed_multi_prompt_reuses_per_prompt_kv_cache(monkeypatch):
+    from astrarl.rollout import MLXRolloutBackend
+
+    prefill_calls: list[list[list[int]]] = []
+
+    def fake_model(tokens, cache=None):
+        prefill_calls.append(tokens)
+        if cache is not None:
+            for layer in cache:
+                layer.state = ["prefilled", len(tokens[0])]
+                layer.meta_state = {"offset": len(tokens[0])}
+
+    batch_calls: list[dict] = []
+
+    def fake_batch_generate(model, tokenizer, prompts, **kwargs):
+        batch_calls.append({"prompts": prompts, "kwargs": kwargs})
+        return type("BatchResp", (), {"texts": ["a0", "a1", "b0", "b1"]})()
+
+    class _DiffTokenizer:
+        eos_token_ids = {2}
+
+        def encode(self, prompt: str) -> list[int]:
+            return [1, 2, 3] if prompt == "P0" else [4, 5, 6, 7]
+
+    _install_mlx_stubs(monkeypatch, batch_generate=fake_batch_generate)
+    backend = MLXRolloutBackend(fake_model, _DiffTokenizer())
+    out = backend.generate_many(["P0", "P1"], n_per_prompt=2, temperature=0.8, max_tokens=16)
+
+    assert out == [["a0", "a1"], ["b0", "b1"]]
+    # Each unique prompt prefilled ONCE (2 prefills instead of 4)
+    assert prefill_calls == [[[1, 2]], [[4, 5, 6]]]
+    assert len(batch_calls) == 1
+    assert batch_calls[0]["prompts"] == [[3], [3], [7], [7]]
+    caches = batch_calls[0]["kwargs"]["prompt_caches"]
+    assert len(caches) == 4
+    assert caches[0][0] is not caches[1][0]
+    assert caches[0][0].meta_state == {"offset": 2}
+    assert caches[2][0].meta_state == {"offset": 3}

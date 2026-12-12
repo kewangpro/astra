@@ -16,7 +16,7 @@ import subprocess
 from collections import Counter
 from datetime import datetime, timezone
 from enum import Enum
-from typing import NamedTuple, Optional
+from typing import Any, NamedTuple, Optional
 
 from sqlalchemy import select, update
 
@@ -1585,6 +1585,16 @@ class LoopStateMachine:
                 pivot_engine.record(current_iteration, current_metrics, policy_kwargs=_current_policy_kwargs)
                 await self._save_best_policy_kwargs(mission_id, pivot_engine.best_policy_kwargs())
                 self._sync_regression_plan_fields(plan, pivot_engine)
+                try:
+                    self._write_local_experiment_manifest(
+                        mission_id,
+                        plan,
+                        iteration=current_iteration,
+                        current_metrics=current_metrics,
+                        best_metric=pivot_engine.best_metric_value(),
+                    )
+                except Exception:
+                    pass
                 # Chain dpo/grpo warm-start adapter forward only when this iteration's
                 # own training genuinely beat the prior best — not every
                 # raw output (training within one iteration has repeatedly been
@@ -2385,6 +2395,53 @@ class LoopStateMachine:
                     .values(**values)
                 )
         logger.info("LoopStateMachine: mission=%s → %s", mission_id, status.value)
+
+    def _write_local_experiment_manifest(
+        self,
+        mission_id: str,
+        plan: dict,
+        *,
+        iteration: Optional[int] = None,
+        current_metrics: Optional[dict] = None,
+        best_metric: Optional[float] = None,
+    ) -> None:
+        """Emit ``experiment_manifest.json`` under the mission checkpoints dir."""
+        from astrarl.experiment_manifest import write_experiment_manifest
+
+        ckpt_dir = os.path.join(
+            settings.data_path, "missions", mission_id, "checkpoints",
+        )
+        hp = dict(plan.get("hyperparameters") or {})
+        step_metrics: dict[str, Any] = {
+            "iteration": iteration if iteration is not None else plan.get("iteration"),
+            "best_metric": best_metric if best_metric is not None else plan.get("best_metric"),
+        }
+        if current_metrics:
+            step_metrics["current_metrics"] = dict(current_metrics)
+        write_experiment_manifest(
+            ckpt_dir,
+            recipe={
+                "name": plan.get("recipe") or plan.get("recipe_name") or "",
+                "task_type": plan.get("task_type") or "",
+            },
+            hyperparams=hp,
+            dataset_id=str(plan.get("dataset_id") or hp.get("dataset_id") or ""),
+            dataset_rev=plan.get("dataset_rev") or hp.get("dataset_rev") or "",
+            suite_id=str(
+                plan.get("eval_suite") or plan.get("suite_id") or hp.get("eval_suite") or ""
+            ),
+            suite_rev=plan.get("suite_rev") or hp.get("suite_rev") or "",
+            warm_start_adapter=str(
+                plan.get("resume_adapter")
+                or plan.get("last_checkpoint_path")
+                or hp.get("adapter")
+                or ""
+            ),
+            learner_id=str(plan.get("learner_id") or ""),
+            task_type=str(plan.get("task_type") or ""),
+            step_metrics=step_metrics,
+            extra={"mission_id": mission_id},
+        )
 
     async def _save_plan(self, mission_id: str, plan: dict) -> None:
         async with AsyncSessionLocal() as session:

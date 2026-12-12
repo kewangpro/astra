@@ -9,6 +9,9 @@ description: >
   Path-verify only — trivial reward-rate target. The corpus ships inside
   astrapretrain/data/rpt_smoke.jsonl and is used when --data is not a file.
 
+eval_suite: rpt_prefix
+suite_rev: 1
+
 target_metric:
   reward_rate: 0.01
 

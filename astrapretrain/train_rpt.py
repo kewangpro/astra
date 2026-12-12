@@ -587,12 +587,15 @@ def run_rpt_train(
 
     updated_steps = 0
     skipped_steps = 0
+    from astrarl.thinking_telemetry import ThinkingCollapseGuard
+    think_guard = ThinkingCollapseGuard(label="rpt")
 
     for step in range(1, iters + 1):
         accumulated_grads = None
         total_loss_float = 0.0
         n_terms = 0
         step_rewards: list[float] = []
+        step_completions: list[str] = []
 
         for _ in range(prefixes_per_step):
             case = rng.choice(train_cases)
@@ -610,6 +613,7 @@ def run_rpt_train(
                 baseline_mode=baseline_mode,
             )
             step_rewards.extend(float(r) for r in group.rewards)
+            step_completions.extend(list(group.completions))
             if group.skipped or len(set(float(r) for r in group.rewards)) <= 1:
                 continue
 
@@ -642,6 +646,9 @@ def run_rpt_train(
                         lambda a, g: a + g, accumulated_grads, grads_i,
                     )
                 mx.clear_cache()
+
+        if step_completions:
+            think_guard.observe(step, step_completions)
 
         if accumulated_grads is not None and n_terms > 0:
             inv_n = 1.0 / n_terms
@@ -690,6 +697,22 @@ def run_rpt_train(
     _save_adapter_bundle(
         model, save_dir, args, iteration=iters, best_reward_rate=best_rate,
     )
+    try:
+        from astrarl.experiment_manifest import maybe_write_from_args
+        maybe_write_from_args(
+            args,
+            step_metrics={
+                "best_reward_rate": best_rate,
+                "best_step": best_step,
+                "final_reward_rate": final_rate,
+                "updated_steps": updated_steps,
+                "skipped_steps": skipped_steps,
+                "think_collapse_warnings": len(think_guard.warnings),
+            },
+            extra={"suite_id": "rpt_prefix"},
+        )
+    except Exception as exc:
+        print(f"experiment_manifest skipped: {exc}")
     return {
         "best_reward_rate": best_rate,
         "best_step": best_step,

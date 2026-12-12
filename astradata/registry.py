@@ -118,10 +118,26 @@ def ensure_dataset(
             "kind": "fail_slice_bank",
         }
         _write_meta(rev_root, meta)
-    elif dataset_id in ("rpt_gsm8k", "cpt_wikitext", "pretrain_local") or kwargs.get("source_path"):
+    elif dataset_id in (
+        "rpt_gsm8k",
+        "cpt_wikitext",
+        "pretrain_local",
+        "nemotron_cc_math",
+        "nemotron_pretraining_code",
+    ) or kwargs.get("source_path"):
         from astradata.pretrain_corpus import materialize_pretrain_corpus
 
         meta = materialize_pretrain_corpus(
+            rev_root, dataset_id=dataset_id, rev=rev, **kwargs,
+        )
+    elif dataset_id in (
+        "nemotron_rl_math",
+        "nemotron_rl_instruction",
+        "nemotron_post_training",
+    ):
+        from astradata.nemotron import materialize_nemotron_slice
+
+        meta = materialize_nemotron_slice(
             rev_root, dataset_id=dataset_id, rev=rev, **kwargs,
         )
     else:

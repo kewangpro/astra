@@ -221,6 +221,8 @@ def run_opd_train(args, hooks) -> None:
     best_blended: tuple[int, int] | None = None
     t_start = time.time()
     total_rollouts = 0
+    from astrarl.thinking_telemetry import ThinkingCollapseGuard
+    think_guard = ThinkingCollapseGuard(label="opd")
 
     for step in range(1, total_steps + 1):
         # Sample batch_size cases (default 1); accumulate grads across their K rollouts.
@@ -229,6 +231,7 @@ def run_opd_train(args, hooks) -> None:
         model.eval()
         # (prompt_ids, comp_ids, advantage, old_log_prob, raw_rkl)
         triples: list[tuple[list[int], list[int], float, float, float]] = []
+        step_completions: list[str] = []
 
         for case in batch_cases:
             prompt_str = hooks.build_prompt_str(case)
@@ -238,6 +241,7 @@ def run_opd_train(args, hooks) -> None:
                 max_tokens=args.max_tokens,
                 temp=args.temp,
             )
+            step_completions.extend(completions)
             total_rollouts += len(completions)
             prompt_ids = hooks.tokenize_prompt(tokenizer, prompt_str)
 
@@ -281,6 +285,8 @@ def run_opd_train(args, hooks) -> None:
         # Progress line mirrored into Astra Event Stream as type=log
         elapsed_s = time.time() - t_start
         print(f"  [{step}/{total_steps}]  {total_rollouts} rollouts  ({elapsed_s:.0f}s)")
+        if step_completions:
+            think_guard.observe(step, step_completions)
 
         if not triples:
             print(f"Step {step}/{total_steps} SKIP (no usable completions)")

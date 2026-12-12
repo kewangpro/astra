@@ -13,8 +13,10 @@ import time
 from pathlib import Path
 from typing import Any
 
+import threading
+
 from astrarl.grpo_math import grpo_loss_single, ref_log_prob
-from astrarl.mlx_grpo_step import collect_group
+from astrarl.mlx_grpo_step import AsyncGroupPrefetcher, collect_groups
 from astrarl.rollout import make_rollout_backend, resolve_clip_epsilons
 from astratune.stdout_contract import format_mean_reward
 
@@ -119,6 +121,9 @@ def run_grpo_generic_train(args, hooks) -> dict[str, Any]:
     kl_beta = float(getattr(args, "kl_beta", 0.0) or 0.0)
     dynamic_retries = int(getattr(args, "dynamic_sample_retries", 0) or 0)
     reward_ema = 0.0
+    # Async overlap: default on for remote OpenAI rollouts; opt-in for MLX via flag.
+    async_default = str(rollout_kind).lower() not in ("mlx", "local")
+    async_overlap = bool(getattr(args, "async_overlap", async_default))
 
     snapshot_fn = getattr(hooks, "snapshot_trainable", None) or _default_snapshot_trainable
     install_fn = getattr(hooks, "install_trainable", None) or _default_install_trainable
@@ -147,28 +152,37 @@ def run_grpo_generic_train(args, hooks) -> dict[str, Any]:
     print(
         f"Generic GRPO: n={len(cases)} baseline={baseline_mode} "
         f"K={args.num_generations} prompts_per_step={prompts_per_step} "
-        f"kl_beta={kl_beta} ppo_epochs={ppo_epochs}"
+        f"kl_beta={kl_beta} ppo_epochs={ppo_epochs} "
+        f"packed_rollout=1 async_overlap={int(async_overlap)}"
     )
     t0 = time.time()
     updated_steps = 0
     skipped_steps = 0
+    from astrarl.thinking_telemetry import ThinkingCollapseGuard
+    think_guard = ThinkingCollapseGuard(label="grpo_generic")
 
-    for step in range(1, int(args.iters) + 1):
-        groups = []
-        for _ in range(prompts_per_step):
-            case = random.choice(cases)
-            model.eval()
-            group, reward_ema = collect_group(
-                rollout=rollout,
-                plugin=plugin,
-                case=case,
-                k=args.num_generations,
-                temperature=args.temp,
-                max_tokens=args.max_tokens,
-                reward_ema=reward_ema,
-                dynamic_sample_retries=dynamic_retries,
-                baseline_mode=baseline_mode,
-            )
+    # Shared lock so MLX generate never races value_and_grad on the same model.
+    model_lock = threading.Lock()
+    ema_box = {"ema": reward_ema}
+    is_remote_rollout = str(rollout_kind).lower() not in ("mlx", "local")
+
+    def _collect_packed() -> tuple[list[tuple], float]:
+        model.eval()
+        step_cases = [random.choice(cases) for _ in range(prompts_per_step)]
+        paired, new_ema = collect_groups(
+            rollout=rollout,
+            plugin=plugin,
+            cases=step_cases,
+            k=args.num_generations,
+            temperature=args.temp,
+            max_tokens=args.max_tokens,
+            reward_ema=ema_box["ema"],
+            dynamic_sample_retries=dynamic_retries,
+            baseline_mode=baseline_mode,
+        )
+        ema_box["ema"] = new_ema
+        prepared: list[tuple] = []
+        for case, group in paired:
             if group.skipped:
                 continue
             prompt_str = plugin.build_prompt(case)
@@ -176,101 +190,150 @@ def run_grpo_generic_train(args, hooks) -> dict[str, Any]:
             comp_ids = [hooks.tokenize_completion(tokenizer, c) for c in group.completions]
             if all(len(x) == 0 for x in comp_ids):
                 continue
-            groups.append((case, group, prompt_ids, comp_ids))
+            prepared.append((case, group, prompt_ids, comp_ids))
+        return prepared, float(new_ema)
 
-        if not groups:
-            skipped_steps += 1
-            print(f"Step {step:4d} | SKIP (no usable groups)")
-            continue
+    prefetcher = AsyncGroupPrefetcher(
+        _collect_packed,
+        enabled=async_overlap,
+        max_pending=1,
+        model_lock=model_lock,
+        max_steps=int(args.iters),
+        auto_resubmit=is_remote_rollout,
+    )
+    prefetcher.start()
 
-        # Capture old_lps and frozen ref_lps once before PPO epochs (no mutation of case dicts).
-        model.eval()
-        old_lps_by_group: list[list[float]] = []
-        for _case, _group, prompt_ids, comp_ids in groups:
-            old_lps = []
-            for cids in comp_ids:
-                old_lps.append(ref_log_prob(model, prompt_ids, cids) if cids else 0.0)
-                mx.clear_cache()
-            old_lps_by_group.append(old_lps)
+    try:
+        for step in range(1, int(args.iters) + 1):
+            groups, reward_ema = prefetcher.take()
 
-        if kl_beta > 0 and ref_snap is not None:
-            cur_snap = snapshot_fn(model)
-            install_fn(model, ref_snap)
-            frz_lps_by_group: list[list[float | None]] = []
-            try:
-                for _case, _group, prompt_ids, comp_ids in groups:
-                    frz_lps = []
-                    for cids in comp_ids:
-                        frz_lps.append(ref_log_prob(model, prompt_ids, cids) if cids else None)
-                        mx.clear_cache()
-                    frz_lps_by_group.append(frz_lps)
-            finally:
-                install_fn(model, cur_snap)
-                mx.clear_cache()
-        else:
-            frz_lps_by_group = [
-                [None] * len(comp_ids) for _case, _group, _pids, comp_ids in groups
-            ]
-
-        loss_float = 0.0
-        for _epoch in range(ppo_epochs):
-            model.train()
-            accumulated = None
-            n_terms = 0
-            total_loss = 0.0
-            for (_case, group, prompt_ids, comp_ids), old_lps, frz_lps in zip(
-                groups, old_lps_by_group, frz_lps_by_group,
-            ):
-                for cids, adv, old_lp, frz in zip(
-                    comp_ids, group.advantages, old_lps, frz_lps,
-                ):
-                    if not cids:
-                        continue
-                    (loss_i, _), grads = loss_and_grad_fn(
-                        model, prompt_ids, cids, float(adv), old_lp,
-                        eps_low, eps_high, kl_beta, frz,
-                    )
-                    mx.eval(loss_i, grads)
-                    total_loss += float(loss_i)
-                    n_terms += 1
-                    if accumulated is None:
-                        accumulated = grads
-                    else:
-                        accumulated = tree_map(
-                            lambda a, g: a + g, accumulated, grads,
-                        )
-                    mx.clear_cache()
-            if accumulated is None or n_terms == 0:
+            if not groups:
+                skipped_steps += 1
+                print(f"Step {step:4d} | SKIP (no usable groups)")
+                if not is_remote_rollout:
+                    prefetcher.prefetch_next()
                 continue
-            inv_n = 1.0 / n_terms
-            accumulated = tree_map(lambda g: g * inv_n, accumulated)
-            accumulated, _ = optim.clip_grad_norm(accumulated, max_norm=args.max_grad_norm)
-            optimizer.update(model, accumulated)
-            mx.eval(model.parameters(), optimizer.state)
-            mx.clear_cache()
-            loss_float = total_loss / n_terms
 
-        updated_steps += 1
-        if step % max(1, int(getattr(args, "steps_per_report", 1))) == 0:
-            print(
-                f"Step {step:4d}/{args.iters} | loss={loss_float:.4f} | "
-                f"ema={reward_ema:.3f} | {time.time() - t0:.0f}s"
-            )
-        if hasattr(hooks, "maybe_eval") and step % max(1, int(getattr(args, "steps_per_eval", 25))) == 0:
-            model.eval()
-            score = _extract_eval_score(hooks.maybe_eval(model, tokenizer, args, step))
-            if score is not None and (best_score is None or score > best_score):
-                best_score = score
-                if hasattr(hooks, "save_final_adapter"):
-                    hooks.save_final_adapter(model, best_dir, args)
-                    save_best_score(best_dir, best_score)
-        if step % max(1, int(getattr(args, "save_every", 25))) == 0 and hasattr(hooks, "save_checkpoint"):
-            hooks.save_checkpoint(model, save_dir, step_offset + step)
+            step_comps = [
+                c for _case, group, _pids, _cids in groups for c in group.completions
+            ]
+            if step_comps:
+                think_guard.observe(step, step_comps)
+
+            # Capture old_lps and frozen ref_lps once before PPO epochs (no mutation of case dicts).
+            with model_lock:
+                model.eval()
+                old_lps_by_group: list[list[float]] = []
+                for _case, _group, prompt_ids, comp_ids in groups:
+                    old_lps = []
+                    for cids in comp_ids:
+                        old_lps.append(ref_log_prob(model, prompt_ids, cids) if cids else 0.0)
+                        mx.clear_cache()
+                    old_lps_by_group.append(old_lps)
+
+                if kl_beta > 0 and ref_snap is not None:
+                    cur_snap = snapshot_fn(model)
+                    install_fn(model, ref_snap)
+                    frz_lps_by_group: list[list[float | None]] = []
+                    try:
+                        for _case, _group, prompt_ids, comp_ids in groups:
+                            frz_lps = []
+                            for cids in comp_ids:
+                                frz_lps.append(
+                                    ref_log_prob(model, prompt_ids, cids) if cids else None
+                                )
+                                mx.clear_cache()
+                            frz_lps_by_group.append(frz_lps)
+                    finally:
+                        install_fn(model, cur_snap)
+                        mx.clear_cache()
+                else:
+                    frz_lps_by_group = [
+                        [None] * len(comp_ids) for _case, _group, _pids, comp_ids in groups
+                    ]
+
+                loss_float = 0.0
+                for _epoch in range(ppo_epochs):
+                    model.train()
+                    accumulated = None
+                    n_terms = 0
+                    total_loss = 0.0
+                    for (_case, group, prompt_ids, comp_ids), old_lps, frz_lps in zip(
+                        groups, old_lps_by_group, frz_lps_by_group,
+                    ):
+                        for cids, adv, old_lp, frz in zip(
+                            comp_ids, group.advantages, old_lps, frz_lps,
+                        ):
+                            if not cids:
+                                continue
+                            (loss_i, _), grads = loss_and_grad_fn(
+                                model, prompt_ids, cids, float(adv), old_lp,
+                                eps_low, eps_high, kl_beta, frz,
+                            )
+                            mx.eval(loss_i, grads)
+                            total_loss += float(loss_i)
+                            n_terms += 1
+                            if accumulated is None:
+                                accumulated = grads
+                            else:
+                                accumulated = tree_map(
+                                    lambda a, g: a + g, accumulated, grads,
+                                )
+                            mx.clear_cache()
+                    if accumulated is None or n_terms == 0:
+                        continue
+                    inv_n = 1.0 / n_terms
+                    accumulated = tree_map(lambda g: g * inv_n, accumulated)
+                    accumulated, _ = optim.clip_grad_norm(
+                        accumulated, max_norm=args.max_grad_norm,
+                    )
+                    optimizer.update(model, accumulated)
+                    mx.eval(model.parameters(), optimizer.state)
+                    mx.clear_cache()
+                    loss_float = total_loss / n_terms
+
+            updated_steps += 1
+            if step % max(1, int(getattr(args, "steps_per_report", 1))) == 0:
+                print(
+                    f"Step {step:4d}/{args.iters} | loss={loss_float:.4f} | "
+                    f"ema={reward_ema:.3f} | {time.time() - t0:.0f}s"
+                )
+            if hasattr(hooks, "maybe_eval") and step % max(
+                1, int(getattr(args, "steps_per_eval", 25))
+            ) == 0:
+                with model_lock:
+                    model.eval()
+                    score = _extract_eval_score(hooks.maybe_eval(model, tokenizer, args, step))
+                    if score is not None and (best_score is None or score > best_score):
+                        best_score = score
+                        if hasattr(hooks, "save_final_adapter"):
+                            hooks.save_final_adapter(model, best_dir, args)
+                            save_best_score(best_dir, best_score)
+            if step % max(1, int(getattr(args, "save_every", 25))) == 0 and hasattr(
+                hooks, "save_checkpoint"
+            ):
+                with model_lock:
+                    hooks.save_checkpoint(model, save_dir, step_offset + step)
+            if not is_remote_rollout:
+                prefetcher.prefetch_next()
+    finally:
+        prefetcher.close(wait=True)
 
     if hasattr(hooks, "save_final_adapter"):
         hooks.save_final_adapter(model, save_dir, args)
         if best_score is None and (updated_steps > 0 or not best_adapter_exists(best_dir)):
             hooks.save_final_adapter(model, best_dir, args)
+    from astrarl.experiment_manifest import maybe_write_from_args
+    maybe_write_from_args(
+        args,
+        step_metrics={
+            "updated_steps": updated_steps,
+            "skipped_steps": skipped_steps,
+            "best_score": best_score,
+            "think_collapse_warnings": len(think_guard.warnings),
+        },
+        extra={"packed_rollout": True, "async_overlap": async_overlap},
+    )
     print(f"Generic GRPO done in {(time.time() - t0) / 60:.1f} min → {save_dir}")
     return {
         "updated_steps": updated_steps,

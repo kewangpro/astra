@@ -13,6 +13,8 @@ description: >
 
 dataset_id: rpt_gsm8k
 dataset_rev: 1
+eval_suite: rpt_prefix
+suite_rev: 1
 
 target_metric:
   reward_rate: 0.35

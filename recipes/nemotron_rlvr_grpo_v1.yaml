@@ -1,0 +1,47 @@
+name: nemotron_rlvr_grpo_v1
+version: "1.0.0"
+created_at: "2026-12-11"
+task_type: grpo
+learner_id: mlx_grpo_generic
+gym_id: generic_jsonl
+domain: nlp
+description: >
+  Bounded Nemotron-RL math RLVR template for mlx_grpo_generic. Materialize
+  ``nemotron_rl_math@1`` (set HF_TOKEN for gated subsets) to produce
+  ``rlvr.jsonl`` and bind a generic GRPO ``use_case`` plugin at mission create.
+  Path-verify / Mini-safe max_docs only.
+
+dataset_id: nemotron_rl_math
+dataset_rev: 1
+
+target_metric:
+  mean_reward: 0.01
+
+metric_ceiling:
+  mean_reward: 1.0
+
+hyperparameters:
+  base_model: mlx-community/gemma-3-1b-it-4bit
+  finetune_dir: /Users/kewang/finetune
+  python_bin: /Users/kewang/finetune-env/bin/python
+  astra_pkg_root: /Users/kewang/astra-pkg
+  no_adapter: true
+  dataset_path: data/astradata/nemotron_rl_math/1/rlvr.jsonl
+  dataset_id: nemotron_rl_math
+  dataset_rev: 1
+  num_generations: 2
+  prompts_per_step: 2
+  baseline_mode: group_mean
+  temp: 0.8
+  max_tokens: 64
+  num_layers: 4
+  lora_rank: 8
+  lora_scale: 20.0
+  lora_dropout: 0.0
+  iters: 2
+  learning_rate: 0.000001
+  clip_epsilon: 0.1
+  max_grad_norm: 1.0
+  steps_per_report: 1
+  steps_per_eval: 999
+  save_every: 2

@@ -57,11 +57,19 @@ def cmd_grpo_generic(args: argparse.Namespace) -> None:
     run_grpo_generic_train(_ns_from_args(args), hooks)
 
 
+def cmd_grft_harvest(args: argparse.Namespace) -> None:
+    """Live frozen-generator G-RFT harvest (no use-case hooks required)."""
+    from astrarl.grft_harvest import run_grft_harvest
+
+    run_grft_harvest(_ns_from_args(args))
+
+
 _COMMANDS: dict[str, Callable[[argparse.Namespace], None]] = {
     "grpo": cmd_grpo,
     "agrpo": cmd_agrpo,
     "opd": cmd_opd,
     "grpo_generic": cmd_grpo_generic,
+    "grft_harvest": cmd_grft_harvest,
 }
 
 
@@ -89,6 +97,20 @@ def main(argv: list[str] | None = None) -> None:
     if not known.command or known.command not in _COMMANDS:
         build_parser().print_help()
         sys.exit(2 if not known.command else 0)
+
+    # Platform-only harvest does not need a product use-case plugin.
+    if known.command == "grft_harvest":
+        from astrarl.grft_harvest import build_argparser as _grft_parser
+
+        if any(a in ("-h", "--help") for a in rest):
+            _grft_parser().print_help()
+            sys.exit(0)
+        harvest_args = _grft_parser().parse_args(rest)
+        harvest_args.use_case = known.use_case
+        harvest_args.workspace = known.workspace or known.finetune_dir or ""
+        harvest_args.finetune_dir = harvest_args.workspace
+        _COMMANDS[known.command](harvest_args)
+        return
 
     if any(a in ("-h", "--help") for a in rest):
         workspace = known.workspace or known.finetune_dir or ""

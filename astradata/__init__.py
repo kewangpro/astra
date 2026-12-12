@@ -10,8 +10,10 @@ from astradata.grft import (
     default_extract_facts,
     make_agent_gym_prefix_runner,
 )
+from astradata.nemotron import materialize_nemotron_slice
 from astradata.pretrain_corpus import materialize_pretrain_corpus
 from astradata.registry import DatasetHandle, ensure_dataset, parse_ref, resolve
+from astradata.traj_convert import agrpo_dict_to_trajectory, turn_token_credits
 from astradata.trajectories import (
     Trajectory,
     TrajectoryStep,
@@ -31,6 +33,7 @@ __all__ = [
     "HarvestStats",
     "Trajectory",
     "TrajectoryStep",
+    "agrpo_dict_to_trajectory",
     "deduplicate_verified_trajectories",
     "default_extract_facts",
     "ensure_dataset",
@@ -38,7 +41,9 @@ __all__ = [
     "export_verified_sft_jsonl",
     "load_trajectories_jsonl",
     "make_agent_gym_prefix_runner",
+    "materialize_nemotron_slice",
     "materialize_pretrain_corpus",
     "parse_ref",
     "resolve",
+    "turn_token_credits",
 ]

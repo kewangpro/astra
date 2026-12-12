@@ -1,0 +1,42 @@
+name: grft_harvest_smoke_v1
+version: "1.0.0"
+created_at: "2026-12-11"
+task_type: agrpo
+gym_id: agent_gym_text
+learner_id: mlx_grpo_traj
+domain: AgentGym
+description: >
+  AgentGym agrpo smoke with canonical trajectory JSONL emission and
+  token-accurate per-turn credit (token_turn_credit: true). For standalone
+  frozen-generator G-RFT harvest → SFT JSONL (train.jsonl / valid.jsonl), run
+  ``python -m astrarl.cli grft_harvest --out-dir <dir>`` directly. Not a
+  promote target — path-verify smoke only.
+
+target_metric:
+  pass_rate: 0.01
+
+metric_ceiling:
+  pass_rate: 1.0
+
+hyperparameters:
+  base_model: mlx-community/gemma-3-1b-it-4bit
+  finetune_dir: /Users/kewang/finetune
+  astra_pkg_root: /Users/kewang/astra-pkg
+  python_bin: /Users/kewang/finetune-env/bin/python
+  no_adapter: true
+  num_layers: 4
+  lora_rank: 8
+  lora_scale: 20.0
+  lora_dropout: 0.0
+  iters: 1
+  num_generations: 2
+  max_turns: 4
+  max_tokens: 48
+  temp: 0.8
+  learning_rate: 0.000001
+  clip_epsilon: 0.1
+  max_grad_norm: 1.0
+  steps_per_report: 1
+  steps_per_eval: 1
+  save_every: 1
+  token_turn_credit: true

@@ -27,6 +27,9 @@ _HF_ROWS_ENDPOINT = "https://datasets-server.huggingface.co/rows"
 BUILTIN_HF_SPECS: Dict[str, Tuple[str, str, str]] = {
     "rpt_gsm8k": ("openai/gsm8k", "main", "train"),
     "cpt_wikitext": ("Salesforce/wikitext", "wikitext-2-raw-v1", "train"),
+    # Bounded Nemotron pretrain slices (see astradata.nemotron for RLVR/SFT).
+    "nemotron_cc_math": ("nvidia/Nemotron-CC-Math-v1", "4plus", "train"),
+    "nemotron_pretraining_code": ("nvidia/Nemotron-Pretraining-Code-v1", "default", "train"),
 }
 
 
@@ -266,6 +269,17 @@ def materialize_pretrain_corpus(
             rev=rev,
             texts=texts,
             source_desc=f"hf:{ds}/{cfg}:{split}",
+        )
+
+    if dataset_id in ("nemotron_cc_math", "nemotron_pretraining_code"):
+        from astradata.nemotron import materialize_nemotron_slice
+
+        return materialize_nemotron_slice(
+            rev_root,
+            dataset_id=dataset_id,
+            rev=rev,
+            max_docs=max_docs,
+            fetcher=fetcher,
         )
 
     raise ValueError(

@@ -188,8 +188,8 @@ Shipped. Fuel → train → truth → FailSlice → fuel is closed in-platform; 
 
 | Package | Contract | First vertical |
 |---|---|---|
-| `astradata/` | `dataset_id@rev` registry, hash freeze, FailSlice bank, pretrain corpus materializer, multi-turn trajectory schema & G-RFT harvester | `hstu_ml1m@1`, `rpt_gsm8k@1`, `cpt_wikitext@1`, `pretrain_local`, `trajectories.py` / `grft.py` |
-| `astraeval/` | `suite.run(ckpt) → primary + case_ids`, ceilings, tournament seeds | `hstu_hr10@1`, `routing_bare@1`, Gym `GymSuite` (`snake`, `tetris`, `game2048`, `rubiks_cube`, MinAtar / Pac-Man / `agent_gym`) |
+| `astradata/` | `dataset_id@rev` registry, hash freeze, FailSlice bank, pretrain + bounded Nemotron materializers, traj schema & live G-RFT harvest | `hstu_ml1m@1`, `rpt_gsm8k@1`, `cpt_wikitext@1`, `nemotron_*@1`, `pretrain_local`, `trajectories.py` / `grft.py` / `nemotron.py` |
+| `astraeval/` | `suite.run(ckpt) → primary + case_ids`, ceilings, tournament seeds | `hstu_hr10@1`, `routing_bare@1`, Gym `GymSuite`, `cpt_perplexity@1`, `rpt_prefix@1`, `robustness_context@1` |
 
 **Orchestrator wiring.** Missions stamp `dataset_*` / `suite_*` from recipes. Create rejects over-suite-ceiling targets. Post-train: HSTU, routing, and stamped **Gym** recipes (`snake`, `tetris`, `game2048`, `rubiks_cube`, MinAtar / Pac-Man / `agent_gym`) use authoritative AstraEval suites; FailSlice lands in AstraData; Ensemble follow-ons inject `focus_cases` from the latest slice (same `suite_id@rev`). Gym suite eval uses seeds `1000 + ep`; **Gym** tournament seeds = `astraeval.tournament_seed` (`2000 + ep`) and stamp the env suite_id (not `rl_tournament`); champions record `suite_id` + `suite_rev`. **LoRA** arenas stamp `suite_id` `routing_bare` / `nlp_loss` / `rpt_prefix` from registry-metric ranking (not live suite re-runs).
 
@@ -205,8 +205,8 @@ Shipped workers: **CPT** (`task_type: cpt`, `learner_id: mlx_cpt`) and **RPT** (
 |---|---|
 | `astrapretrain/` | `python -m astrapretrain.cli` with command `cpt` or `rpt`; `make("mlx_cpt")` or `make("mlx_rpt")` with `use_execv=True` |
 | CPT update | `mlx_lm.lora` on `{"text"}` with `mask_prompt` false, optional `--pack-sequences`, and lowest-`Val loss` `best/` selection |
-| CPT goal | Held-out `eval_loss` from `Iter N: Val loss`. Recipes: `recipes/cpt_smoke_v1.yaml`, `recipes/cpt_wikitext_v1.yaml` |
-| RPT update | Token-boundary prefix slicing + optional top-$K$ entropy filtering (`entropy_filter.py`); `collect_group` (`baseline_mode="group_mean"`) + per-completion `nn.value_and_grad(model, grpo_loss_single)` + DAPO clip-higher + grad clipping; exact byte token-boundary reward; flat groups skipped; regression-safe `best/` |
-| RPT goal | Held-out `reward_rate` from `Reward rate: p% (n/total)` (`suite_id="rpt_prefix"`). Recipes: `recipes/rpt_smoke_v1.yaml`, `recipes/rpt_reasoning_v1.yaml` |
+| CPT goal | Held-out `eval_loss` from `Iter N: Val loss` (`suite_id="cpt_perplexity"` on `cpt_wikitext_v1`). Recipes: `recipes/cpt_smoke_v1.yaml`, `recipes/cpt_wikitext_v1.yaml`, `recipes/nemotron_cpt_code_v1.yaml` |
+| RPT update | Token-boundary prefix slicing + optional top-$K$ entropy filtering (`entropy_filter.py`); `collect_group` (`baseline_mode="group_mean"`) + per-completion `nn.value_and_grad(model, grpo_loss_single)` + DAPO clip-higher + grad clipping; exact byte token-boundary reward; flat groups skipped; regression-safe `best/`; thinking-length collapse telemetry |
+| RPT goal | Held-out `reward_rate` from `Reward rate: p% (n/total)` (`suite_id="rpt_prefix"`). Recipes: `recipes/rpt_smoke_v1.yaml`, `recipes/rpt_reasoning_v1.yaml`, `recipes/nemotron_rpt_math_v1.yaml` |
 
 Chat prompt/completion fitting stays on SFT. Routing GRPO stays `mlx_grpo_routing`.

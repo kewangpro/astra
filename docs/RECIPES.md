@@ -129,7 +129,7 @@ observation, reward, and episode rules of every RL environment they train on.
 | [Tetris, 2048, MinAtar, Grid Pac-Man](#42-tetris-2048-minatar-grid-pac-man) | `tetris_actor_critic_v1`, `game2048_dqn_v1`, `game2048_lookahead_dqn_v1`, six MinAtar DQN recipes, `grid_pacman_dqn_v1` |
 | [Rubik's Cube](#43-rubiks-cube) | `rubiks_dqn_v1`, `rubiks_ppo_v1`, `rubiks_ppo_deep_v1`, `rubiks_ppo_gated_v1`, `rubiks_autodidactic_v1` |
 | [Agentic](#44-agentic) | `agent_gym_ppo_v1`, `agent_gym_agrpo_v1`, `agent_gym_agrpo_smoke_v1` |
-| [Language-model, pretraining, recommender](#45-language-model-pretraining-recommender) | `mlx_lora_v1`, `sft_llama_lora_v1`, `reasoning_star_v1`, `reasoning_star_smoke_v1`, `cpt_smoke_v1`, `cpt_wikitext_v1`, `rpt_smoke_v1`, `rpt_reasoning_v1`, `hstu_ml1m_v1` |
+| [Language-model, pretraining, recommender](#45-language-model-pretraining-recommender) | `mlx_lora_v1`, `sft_llama_lora_v1`, `reasoning_star_v1`, `reasoning_star_smoke_v1`, `cpt_smoke_v1`, `cpt_wikitext_v1`, `rpt_smoke_v1`, `rpt_reasoning_v1`, `grpo_packed_async_smoke_v1`, `grft_harvest_smoke_v1`, `nemotron_rpt_math_v1`, `nemotron_cpt_code_v1`, `nemotron_rlvr_grpo_v1`, `nemotron_sft_replay_v1`, `hstu_ml1m_v1` |
 
 ### 4.0 Environment reference (RL games)
 
@@ -518,8 +518,14 @@ block holds the settings:
 | `reasoning_star_v1` | `star` (`mlx_star`) | `gemma-3-1b-it-4bit`; exact-match cases | `pass_rate` ≥ 0.75 | STaR with rationalization |
 | `reasoning_star_smoke_v1` | `star` | same, 2 iterations | `pass_rate` ≥ 0.01 | Wiring check |
 | `cpt_smoke_v1` | `cpt` (`mlx_cpt`) | `gemma-3-1b-it-4bit`; `cpt_smoke.jsonl` | `eval_loss` ≤ 10 | Full-sequence cross-entropy on a handful of `{"text"}` documents (1 iteration) |
-| `cpt_wikitext_v1` | `cpt` (`mlx_cpt`) | `gemma-3-1b-it-4bit`; `cpt_wikitext@1` | `eval_loss` ≤ 2.5 | Full-sequence CE with `--pack-sequences`, `--grad-checkpoint`, lowest-`Val loss` `best/` (50 iters) |
-| `rpt_smoke_v1` | `rpt` (`mlx_rpt`) | `gemma-3-1b-it-4bit`; `rpt_smoke.jsonl` | `reward_rate` ≥ 0.01 | A handful of text prefixes, 2 generations each, short completions (1 iteration) |
+| `cpt_wikitext_v1` | `cpt` (`mlx_cpt`) | `gemma-3-1b-it-4bit`; `cpt_wikitext@1`; suite `cpt_perplexity` | `eval_loss` ≤ 2.5 | Full-sequence CE with `--pack-sequences`, `--grad-checkpoint`, lowest-`Val loss` `best/` (50 iters) |
+| `rpt_smoke_v1` | `rpt` (`mlx_rpt`) | `gemma-3-1b-it-4bit`; suite `rpt_prefix` | `reward_rate` ≥ 0.01 | A handful of text prefixes, 2 generations each, short completions (1 iteration) |
+| `grpo_packed_async_smoke_v1` | `grpo` | `mlx_grpo_routing`; `prompts_per_step=2` | `pass_rate` ≥ 0.01 | Packed multi-prompt × K latency smoke |
+| `grft_harvest_smoke_v1` | `agrpo` / harvest | `astrarl.cli grft_harvest` | path-verify | Live G-RFT → verified SFT JSONL |
+| `nemotron_rpt_math_v1` | `rpt` | `nemotron_cc_math@1` | `reward_rate` ≥ 0.01 | Bounded Nemotron-CC-Math RPT |
+| `nemotron_cpt_code_v1` | `cpt` | `nemotron_pretraining_code@1` | `eval_loss` | Bounded Nemotron code CPT |
+| `nemotron_rlvr_grpo_v1` | `grpo` | `mlx_grpo_generic` + `nemotron_rl_math@1` | `mean_reward` | Bounded Nemotron RLVR |
+| `nemotron_sft_replay_v1` | `sft` | `nemotron_post_training@1` | `eval_loss` | Bounded post-training SFT replay |
 | `rpt_reasoning_v1` | `rpt` (`mlx_rpt`) | `DeepSeek-R1-Distill-Qwen-1.5B-4bit`; `rpt_gsm8k@1` | `reward_rate` ≥ 0.35 | Entropy-filtered prefix GRPO ($G=4$, `max_tokens=256`, DAPO clip-higher `[0.2, 0.28]`, 4 prefixes/step) |
 | `hstu_ml1m_v1` (v1.2.0) | `hstu` | MovieLens-1M | `hr_at_10` ≥ 0.05 (0.35) | From-scratch HSTU next-item model |
 
@@ -533,16 +539,21 @@ block holds the settings:
   (`rationalize_temp` 0.8, via `rationalize_hint`). 40 iterations. Bind
   `use_case=demo_reasoning` at mission creation; it is a platform demo, not a product routing recipe.
 - **`cpt_wikitext_v1`:** Continued pre-training on WikiText-2 raw articles pinned via AstraData
-  (`dataset_id: cpt_wikitext`, `dataset_rev: 1`). Runs full-sequence LoRA CE (`mask_prompt: false`, 8 layers, rank 16,
-  lr `5e-5`, 50 iters) with `--pack-sequences` and `--grad-checkpoint`, selecting the lowest-`Val loss` snapshot
-  every 10 steps for `best/`. Pivots may adjust `learning_rate` and `iters`.
+  (`dataset_id: cpt_wikitext`, `dataset_rev: 1`, `eval_suite: cpt_perplexity`). Runs full-sequence LoRA CE
+  (`mask_prompt: false`, 8 layers, rank 16, lr `5e-5`, 50 iters) with `--pack-sequences` and `--grad-checkpoint`,
+  selecting the lowest-`Val loss` snapshot every 10 steps for `best/`. Pivots may adjust `learning_rate` and `iters`.
 - **`rpt_reasoning_v1`:** Reinforcement Pre-Training (arXiv:2506.08007) on `DeepSeek-R1-Distill-Qwen-1.5B-4bit`.
   Fueled by AstraData `dataset_id: rpt_gsm8k`, `dataset_rev: 1` (frozen GSM8K math traces; no silent fallback to smoke
-  data). Filters corpus token positions via top-16 Shannon entropy (`proxy_model: self`, `entropy_threshold: 0.5`, up to 4
-  positions/doc), samples $G=4$ think-then-predict rollouts (`max_tokens: 256`, `temp: 0.8`, `dynamic_sample_retries: 2`),
-  and updates 8 LoRA layers (`rank: 16`) with within-group GRPO advantages, DAPO clip-higher (`[0.2, 0.28]`), 4
-  prefixes/step gradient accumulation, and `max_grad_norm: 1.0`. Pivots may adjust `temp`, `num_generations`, and
-  `dynamic_sample_retries`.
+  data); stamps `eval_suite: rpt_prefix`. Filters corpus token positions via top-16 Shannon entropy
+  (`proxy_model: self`, `entropy_threshold: 0.5`, up to 4 positions/doc), samples $G=4$ think-then-predict rollouts
+  (`max_tokens: 256`, `temp: 0.8`, `dynamic_sample_retries: 2`), and updates 8 LoRA layers (`rank: 16`) with
+  within-group GRPO advantages, DAPO clip-higher (`[0.2, 0.28]`), 4 prefixes/step gradient accumulation, and
+  `max_grad_norm: 1.0`. Pivots may adjust `temp`, `num_generations`, and `dynamic_sample_retries`.
+- **`grpo_packed_async_smoke_v1` / `grft_harvest_smoke_v1`:** Phase 149 path-verify recipes — packed
+  `prompts_per_step×K` GRPO latency smoke, and live frozen-generator G-RFT harvest → verified SFT JSONL
+  (`python -m astrarl.cli grft_harvest`).
+- **`nemotron_*`:** Bounded Mini-safe Nemotron slices (`nemotron_cc_math` / `nemotron_pretraining_code` /
+  `nemotron_rl_math` / `nemotron_post_training`) for RPT, CPT, `mlx_grpo_generic` RLVR, and AstraTune SFT replay.
 - **Smoke recipes** (`*_smoke_v1`): trivially low targets and 1 to 2 iterations on a 1B model. Use them to verify
   the pipeline, never to judge quality.
 - **`hstu_ml1m_v1`:** HSTU (`d_model` 64, 2 layers, 2 heads, `max_len` 50, dropout 0.1) trained from scratch with

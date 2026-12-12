@@ -12,6 +12,7 @@ from astradata.grft import (
     default_extract_facts,
     make_agent_gym_prefix_runner,
 )
+from astradata.traj_convert import agrpo_dict_to_trajectory, turn_token_credits
 from astradata.trajectories import (
     Trajectory,
     TrajectoryStep,
@@ -227,3 +228,67 @@ def test_grft_harvester_rescues_failed_prefixes_on_agent_gym(tmp_path: Path):
     sft_meta = export_verified_sft_jsonl(verified, tmp_path / "grft_sft")
     assert sft_meta["n_total"] == len(verified)
     assert sft_meta["n_train"] >= 1
+
+
+def test_agrpo_dict_to_trajectory_and_token_turn_credit(tmp_path: Path):
+    traj = {
+        "case": {"id": "scenario_0", "query": "book a flight"},
+        "episode_return": 2.0,
+        "task_success": 1.0,
+        "messages": [
+            {"role": "assistant", "content": '{"tool":"search"}'},
+            {"role": "user", "content": "Tool result:\nfound 2 flights"},
+            {"role": "assistant", "content": '{"tool":"finish_task"}'},
+        ],
+        "tool_log": [{"tool": "search"}, {"tool": "finish_task"}],
+        "turns": [
+            {"prompt_ids": [1, 2], "comp_ids": [3, 4, 5, 6], "raw": '{"tool":"search"}'},
+            {"prompt_ids": [1, 2, 3], "comp_ids": [7, 8], "raw": '{"tool":"finish_task"}'},
+        ],
+    }
+    canon = agrpo_dict_to_trajectory(traj, outcome_reward=1.0)
+    assert canon.task_id == "scenario_0"
+    assert canon.success is True
+    assert len(canon.steps) == 2
+    assert canon.steps[0].observation == "Tool result:\nfound 2 flights"
+    assert "_n_tokens" not in traj["turns"][0]
+    assert canon.metadata["turn_token_counts"] == [4, 2]
+    assert canon.metadata["total_comp_tokens"] == 6
+    path = tmp_path / "traj.jsonl"
+    assert export_trajectories_jsonl([canon], path) == 1
+    loaded = load_trajectories_jsonl(path)
+    assert loaded[0].steps[0].action == "search"
+
+    # Leading user query in messages must NOT shift turn 0 observation off by one.
+    traj_with_initial_user = {
+        **traj,
+        "messages": [
+            {"role": "user", "content": "Initial query: book a flight"},
+            {"role": "assistant", "content": '{"tool":"search"}'},
+            {"role": "user", "content": "Tool result:\nfound 2 flights"},
+            {"role": "assistant", "content": '{"tool":"finish_task"}'},
+            {"role": "user", "content": "Tool result:\nbooked"},
+        ],
+    }
+    canon2 = agrpo_dict_to_trajectory(traj_with_initial_user, outcome_reward=1.0)
+    assert canon2.steps[0].observation == "Tool result:\nfound 2 flights"
+    assert canon2.steps[1].observation == "Tool result:\nbooked"
+
+    credits = turn_token_credits([1.0], [traj])
+    assert len(credits) == 1 and len(credits[0]) == 2
+    assert abs(credits[0][0] - (4 / 6)) < 1e-9
+    assert abs(credits[0][1] - (2 / 6)) < 1e-9
+
+
+def test_grft_harvest_policy_extracts_tool_json():
+    from astrarl.grft_harvest import _extract_tool_json, make_frozen_rollout_policy
+
+    assert '"tool"' in _extract_tool_json('Sure. {"tool": "search_flights", "q": "SFO"} ok')
+
+    class _Stub:
+        def generate(self, prompt, *, n, temperature, max_tokens):
+            return ['{"tool": "lookup_order"}']
+
+    policy = make_frozen_rollout_policy(_Stub(), temperature=0.0, max_tokens=16)
+    out = policy("obs", (), frozenset({"bad_tool"}), 0)
+    assert "lookup_order" in out

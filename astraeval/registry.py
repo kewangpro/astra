@@ -4,13 +4,19 @@ from __future__ import annotations
 from typing import Any, Dict, Tuple
 
 from astraeval.protocol import Suite
+from astraeval.suites.cpt_perplexity import CptPerplexitySuite
 from astraeval.suites.hstu_hr10 import HstuHr10Suite
+from astraeval.suites.robustness_context import RobustnessContextSuite
 from astraeval.suites.routing_bare import RoutingBareEvalSuite
+from astraeval.suites.rpt_prefix import RptPrefixSuite
 from astraeval.suites.gym import GYM_SPECS, _GymSuiteFactory
 
 _SUITE_TYPES: Dict[str, Any] = {
     "hstu_hr10": HstuHr10Suite,
     "routing_bare": RoutingBareEvalSuite,
+    "cpt_perplexity": CptPerplexitySuite,
+    "rpt_prefix": RptPrefixSuite,
+    "robustness_context": RobustnessContextSuite,
 }
 for _sid in GYM_SPECS:
     _SUITE_TYPES[_sid] = _GymSuiteFactory(_sid)

@@ -64,8 +64,8 @@ A task is the objective. An algorithm is the update rule. `task_type` is the san
 | **AstraRL** | [`astrarl/`](astrarl/) | `learner_id` | Gym-coupled learners + platform GRPO runtime (rollout / DAPO / loss) |
 | **AstraTune** | [`astratune/`](astratune/) | `learner_id` | Offline LM (SFT/DPO/…); shared `lora_io` (+ AstraRL MLX and AstraPreTrain); preference/decision math |
 | **AstraPreTrain** | [`astrapretrain/`](astrapretrain/) | `learner_id` | Continued pre-training. `mlx_cpt` (full-sequence CE + optional packing + best val-loss, goal `eval_loss`) and `mlx_rpt` (entropy-filtered prefix GRPO, goal `reward_rate`). |
-| **AstraData** | [`astradata/`](astradata/) | `dataset_id@rev` | Versioned fuel, FailSlice bank, HSTU & pretrain corpus builders (`rpt_gsm8k`, `cpt_wikitext`, local), multi-turn trajectory schema & G-RFT harvester (`trajectories.py`, `grft.py`) |
-| **AstraEval** | [`astraeval/`](astraeval/) | `suite_id@rev` | Authoritative suites (HSTU, routing, Gym per-env), ceilings, FailSlice emit, tournament seeds |
+| **AstraData** | [`astradata/`](astradata/) | `dataset_id@rev` | Versioned fuel, FailSlice bank, HSTU & pretrain builders (`rpt_gsm8k`, `cpt_wikitext`, bounded Nemotron slices), multi-turn traj + live G-RFT harvest |
+| **AstraEval** | [`astraeval/`](astraeval/) | `suite_id@rev` | Suites (HSTU, routing, Gym, `cpt_perplexity`, `rpt_prefix`, `robustness_context`), ceilings, FailSlice, tournament seeds |
 | **astra_plugin** | [`astra_plugin/`](astra_plugin/) | `--use-case` | Product `UseCasePlugin` contract + loader |
 | **Orchestrator** | Astra loop | `task_type` | Missions, pivots, recipes, sandbox, HUD; stamps Data/Eval axes |
 
@@ -124,8 +124,8 @@ astra/
 ├── astrarl/             # AstraRL — gym-coupled learners + GRPO runtime
 ├── astratune/           # AstraTune — offline LM + shared LoRA I/O
 ├── astrapretrain/       # AstraPreTrain — CPT (mlx_cpt) and RPT (mlx_rpt)
-├── astradata/           # AstraData — dataset_id@rev registry, FailSlice bank, HSTU & pretrain builders, multi-turn trajectory schema & G-RFT harvester
-├── astraeval/           # AstraEval — suite_id@rev suites, ceilings, tournament seeds
+├── astradata/           # AstraData — dataset_id@rev, FailSlice, pretrain/Nemotron, traj + G-RFT
+├── astraeval/           # AstraEval — suite_id@rev (incl. cpt_perplexity / rpt_prefix / robustness_context)
 ├── astra_plugin/        # UseCasePlugin contract + loader
 ├── pyproject.toml       # installable platform pkgs (pip install -e .)
 ├── scripts/             # run_backend.sh (supervisor), emergency_mirror_astra_packages.sh (mirrors only), train_rubiks_value_net.py (standalone Rubik value-net trainer), train_ops/ (product data and A/B helpers)

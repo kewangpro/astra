@@ -7,6 +7,8 @@ import mlx.core as mx
 import mlx.nn as nn
 import mlx.optimizers as optim
 from mlx.utils import tree_flatten, tree_map
+from astradata.traj_convert import agrpo_dict_to_trajectory, turn_token_credits
+from astradata.trajectories import Trajectory, export_trajectories_jsonl
 from astrarl.grpo_math import compute_advantages, grpo_loss_single, ref_log_prob
 from astratune.lora_io import (
     apply_lora,
@@ -15,6 +17,26 @@ from astratune.lora_io import (
     should_seed_best_at_baseline,
     warm_start_lora,
 )
+
+
+def _emit_canonical_trajectories(
+    raw_trajs: list[dict],
+    rewards: list[float],
+    out_path: Path,
+    *,
+    append: bool = True,
+) -> int:
+    """Convert agrpo rollout dicts → canonical JSONL (eval/save hook)."""
+    rows: list[Trajectory] = []
+    for traj, rew in zip(raw_trajs, rewards):
+        rows.append(agrpo_dict_to_trajectory(traj, outcome_reward=float(rew)))
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    if append and out_path.is_file():
+        with open(out_path, "a", encoding="utf-8") as fh:
+            for row in rows:
+                fh.write(json.dumps(row.to_dict(), ensure_ascii=False) + "\n")
+        return len(rows)
+    return export_trajectories_jsonl(rows, out_path)
 
 def run_grpo_traj_train(args, hooks) -> None:
     print(f"Loading model: {args.model}")
@@ -108,7 +130,17 @@ def run_grpo_traj_train(args, hooks) -> None:
     ref_snap = snapshot_fn(model) if kl_beta > 0 else None
     if kl_beta > 0:
         print(f"KL tether: kl_beta={kl_beta} (frozen warm-start LoRA snapshot)")
-    print(f"AGRPO baseline_mode={baseline_mode} ppo_epochs={ppo_epochs} kl_beta={kl_beta}")
+    token_credit = bool(getattr(args, "token_turn_credit", True)) and not bool(
+        getattr(args, "no_token_turn_credit", False)
+    )
+    traj_jsonl = save_dir / "trajectories.jsonl"
+    from astrarl.thinking_telemetry import ThinkingCollapseGuard
+    think_guard = ThinkingCollapseGuard(label="agrpo")
+    print(
+        f"AGRPO baseline_mode={baseline_mode} ppo_epochs={ppo_epochs} "
+        f"kl_beta={kl_beta} token_turn_credit={int(token_credit)} "
+        f"traj_emit={traj_jsonl}"
+    )
 
     for step in range(1, args.iters + 1):
         # ── K rollouts of the SAME task (sample once outside the K loop) ───────
@@ -146,6 +178,14 @@ def run_grpo_traj_train(args, hooks) -> None:
             advantages = compute_advantages(rewards, baseline=batch_mean)
         else:
             advantages = compute_advantages(rewards, baseline=reward_ema)
+
+        if token_credit:
+            turn_advs = turn_token_credits(advantages, trajectories)
+        else:
+            turn_advs = [
+                [float(adv)] * len(traj.get("turns") or [])
+                for adv, traj in zip(advantages, trajectories)
+            ]
 
         # Reference log-probs per turn (captured once before PPO epochs)
         model.eval()
@@ -190,15 +230,19 @@ def run_grpo_traj_train(args, hooks) -> None:
             epoch_loss = 0.0
             n_updates = 0
 
-            for traj, adv, turn_old, turn_frz in zip(trajectories, advantages, old_lps, frozen_lps):
+            for traj, turn_adv, turn_old, turn_frz in zip(
+                trajectories, turn_advs, old_lps, frozen_lps,
+            ):
                 if not traj["turns"]:
                     continue
-                for turn, old_lp, frz in zip(traj["turns"], turn_old, turn_frz):
+                for turn, t_adv, old_lp, frz in zip(
+                    traj["turns"], turn_adv, turn_old, turn_frz,
+                ):
                     if not turn["comp_ids"]:
                         continue
                     (loss_i, _ntoks), grads_i = loss_and_grad_fn(
                         model, turn["prompt_ids"], turn["comp_ids"],
-                        float(adv), old_lp, eps_low, eps_high, kl_beta, frz,
+                        float(t_adv), old_lp, eps_low, eps_high, kl_beta, frz,
                     )
                     mx.eval(loss_i, grads_i)
                     epoch_loss += float(loss_i)
@@ -237,6 +281,15 @@ def run_grpo_traj_train(args, hooks) -> None:
                 f"{case_id[:35]:<35} | {elapsed:.0f}s"
             )
 
+        step_turn_texts = [
+            str(turn.get("raw") or turn.get("action_json") or turn.get("action") or "")
+            for traj in trajectories
+            for turn in (traj.get("turns") or [])
+        ]
+        if step_turn_texts:
+            think_guard.observe(step, step_turn_texts)
+
+        emitted_this_step = False
         if step % args.steps_per_eval == 0:
             print(f"\n--- Eval at step {step} ---")
             model.eval()
@@ -245,6 +298,11 @@ def run_grpo_traj_train(args, hooks) -> None:
                 e2e_cases=e2e_cases or None,
             )
             print(f"Pass rate: {pass_rate:.1%} ({n_pass}/{n_total})")
+            n_emit = _emit_canonical_trajectories(
+                trajectories, rewards, traj_jsonl, append=True,
+            )
+            emitted_this_step = True
+            print(f"  Emitted {n_emit} canonical trajectories → {traj_jsonl}")
             if pass_rate > best_pass_rate:
                 best_pass_rate = pass_rate
                 hooks.save_final_adapter(model, save_dir / "best", args)
@@ -253,6 +311,11 @@ def run_grpo_traj_train(args, hooks) -> None:
 
         if step % args.save_every == 0:
             hooks.save_checkpoint(model, save_dir, step_offset + step)
+            if not emitted_this_step:
+                n_emit = _emit_canonical_trajectories(
+                    trajectories, rewards, traj_jsonl, append=True,
+                )
+                print(f"  Checkpoint traj emit: {n_emit} rows → {traj_jsonl}")
 
     hooks.save_final_adapter(model, save_dir, args)
     print(f"\nDone. Best pass rate: {best_pass_rate:.1%}")
@@ -263,5 +326,20 @@ def run_grpo_traj_train(args, hooks) -> None:
         e2e_cases=e2e_cases or None,
     )
     print(f"Pass rate: {pass_rate:.1%} ({n_pass}/{n_total})")
+    if traj_jsonl.is_file():
+        print(f"Canonical trajectories: {traj_jsonl}")
+    try:
+        from astrarl.experiment_manifest import maybe_write_from_args
+        maybe_write_from_args(
+            args,
+            step_metrics={
+                "best_pass_rate": best_pass_rate,
+                "final_pass_rate": pass_rate,
+                "think_collapse_warnings": len(think_guard.warnings),
+            },
+            extra={"token_turn_credit": token_credit, "trajectories_path": str(traj_jsonl)},
+        )
+    except Exception as exc:
+        print(f"experiment_manifest skipped: {exc}")
 
 

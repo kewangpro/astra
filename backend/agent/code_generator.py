@@ -4034,6 +4034,8 @@ class CodeGenerator:
             _facade_dapo.append(f'ppo_epochs={int(hp["ppo_epochs"])},')
         if hp.get("prompts_per_step") is not None and int(hp.get("prompts_per_step") or 1) > 1:
             _facade_dapo.append(f'prompts_per_step={int(hp["prompts_per_step"])},')
+        if hp.get("async_overlap"):
+            _facade_dapo.append("async_overlap=True,")
         _rb = str(hp.get("rollout_backend") or "mlx").lower()
         if _rb and _rb != "mlx":
             _facade_dapo.append(f'rollout_backend="{_rb}",')
@@ -4167,6 +4169,8 @@ class CodeGenerator:
             _extra_agrpo.append(f'kl_beta={float(hp["kl_beta"])},')
         if hp.get("ppo_epochs") is not None and int(hp.get("ppo_epochs") or 1) > 1:
             _extra_agrpo.append(f'ppo_epochs={int(hp["ppo_epochs"])},')
+        if hp.get("token_turn_credit") is False:
+            _extra_agrpo.append("no_token_turn_credit=True,")
         e2e_cases_kwarg = "\n    ".join(_extra_agrpo)
         return {
             "mission_id": mission_id,

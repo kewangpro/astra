@@ -24,6 +24,22 @@ class RolloutBackend(Protocol):
     ) -> list[str]:
         ...
 
+    def generate_many(
+        self,
+        prompts: list[str],
+        *,
+        n_per_prompt: int,
+        temperature: float,
+        max_tokens: int,
+    ) -> list[list[str]]:
+        """Generate ``n_per_prompt`` completions for each prompt.
+
+        Default implementations may fall back to per-prompt ``generate``.
+        Packed backends should override to batch ``len(prompts) × n_per_prompt``
+        into one (or few) Metal/HTTP calls.
+        """
+        ...
+
 
 def _clone_prompt_cache(cache: list[Any]) -> Optional[list[Any]]:
     """Clone a per-layer MLX prompt cache so each rollout has independent state.
@@ -266,6 +282,152 @@ class MLXRolloutBackend:
             mx.clear_cache()
         return completions
 
+    def _try_packed_multi_prompt(
+        self,
+        prompt_ids_list: list[list[int]],
+        *,
+        n_per_prompt: int,
+        max_tokens: int,
+        sampler: Any,
+    ) -> Optional[list[list[str]]]:
+        """Pack ``len(prompts) × K`` into one ``batch_generate`` with per-prompt KV reuse.
+
+        Prefills each unique prompt prefix ``pids[:-1]`` once (``len(prompts)``
+        prefills instead of ``len(prompts) * K``), clones each cache ``K`` times,
+        and decodes all ``len(prompts) * K`` completions in one batched Metal pass.
+        Falls back cleanly to uncached packed ``batch_generate`` if caches fail.
+        """
+        if not prompt_ids_list or n_per_prompt < 1:
+            return None
+        try:
+            gen_mod = importlib.import_module("mlx_lm.generate")
+        except Exception:
+            return None
+        batch_generate = getattr(gen_mod, "batch_generate", None)
+        if batch_generate is None or not hasattr(self.tokenizer, "eos_token_ids"):
+            return None
+
+        full_batch_prompts: list[list[int]] = []
+        for pids in prompt_ids_list:
+            full_batch_prompts.extend([pids] * n_per_prompt)
+        total = len(full_batch_prompts)
+
+        prompt_caches: Optional[list[list[Any]]] = None
+        batch_prompts: list[list[int]] = full_batch_prompts
+        if self.reuse_prompt_cache and n_per_prompt > 1 and all(len(p) > 1 for p in prompt_ids_list):
+            all_clones: list[list[Any]] = []
+            tail_prompts: list[list[int]] = []
+            cache_ok = True
+            for pids in prompt_ids_list:
+                base_cache = _prefill_prompt_cache(
+                    self.model,
+                    pids,
+                    prefill_step_size=self.prefill_step_size,
+                )
+                if base_cache is None:
+                    cache_ok = False
+                    break
+                for _ in range(n_per_prompt):
+                    cloned = _clone_prompt_cache(base_cache)
+                    if cloned is None:
+                        cache_ok = False
+                        break
+                    all_clones.append(cloned)
+                if not cache_ok:
+                    break
+                tail_prompts.extend([pids[-1:]] * n_per_prompt)
+            if cache_ok and len(all_clones) == total:
+                prompt_caches = all_clones
+                batch_prompts = tail_prompts
+
+        def _unpack(resp: Any) -> Optional[list[list[str]]]:
+            texts = getattr(resp, "texts", None)
+            if not isinstance(texts, list) or len(texts) != total:
+                return None
+            out: list[list[str]] = []
+            for i in range(len(prompt_ids_list)):
+                start = i * n_per_prompt
+                chunk = [(t or "").strip() for t in texts[start : start + n_per_prompt]]
+                out.append(chunk)
+            return out
+
+        try:
+            kwargs: dict[str, Any] = {
+                "max_tokens": max_tokens,
+                "sampler": sampler,
+                "verbose": False,
+            }
+            if prompt_caches is not None:
+                kwargs["prompt_caches"] = prompt_caches
+            resp = batch_generate(
+                self.model,
+                self.tokenizer,
+                batch_prompts,
+                **kwargs,
+            )
+            unpacked = _unpack(resp)
+            if unpacked is not None:
+                return unpacked
+        except Exception:
+            if prompt_caches is not None:
+                try:
+                    resp = batch_generate(
+                        self.model,
+                        self.tokenizer,
+                        full_batch_prompts,
+                        max_tokens=max_tokens,
+                        sampler=sampler,
+                        verbose=False,
+                    )
+                    return _unpack(resp)
+                except Exception:
+                    return None
+        return None
+
+    def generate_many(
+        self,
+        prompts: list[str],
+        *,
+        n_per_prompt: int,
+        temperature: float,
+        max_tokens: int,
+    ) -> list[list[str]]:
+        """Pack multi-prompt × K into one batched Metal pass when possible."""
+        import mlx.core as mx
+        from mlx_lm.sample_utils import make_sampler
+
+        if not prompts:
+            return []
+        n_per_prompt = max(1, int(n_per_prompt))
+        if len(prompts) == 1:
+            return [
+                self.generate(
+                    prompts[0],
+                    n=n_per_prompt,
+                    temperature=temperature,
+                    max_tokens=max_tokens,
+                )
+            ]
+
+        sampler = make_sampler(temp=temperature)
+        encoded: list[Optional[list[int]]] = [self._encode_prompt(p) for p in prompts]
+        if self.batched and all(e is not None and len(e) > 0 for e in encoded):
+            packed = self._try_packed_multi_prompt(
+                [list(e) for e in encoded if e is not None],  # type: ignore[arg-type]
+                n_per_prompt=n_per_prompt,
+                max_tokens=max_tokens,
+                sampler=sampler,
+            )
+            if packed is not None:
+                mx.clear_cache()
+                return packed
+
+        # Fallback: per-prompt generate (still uses same-prompt K batching).
+        return [
+            self.generate(p, n=n_per_prompt, temperature=temperature, max_tokens=max_tokens)
+            for p in prompts
+        ]
+
 
 class OpenAICompatRolloutBackend:
     """HTTP OpenAI-compatible completions (``/v1/completions`` then chat fallback)."""
@@ -354,6 +516,54 @@ class OpenAICompatRolloutBackend:
             except (urllib.error.HTTPError, urllib.error.URLError, KeyError, json.JSONDecodeError):
                 texts.append("")
         return texts
+
+    def generate_many(
+        self,
+        prompts: list[str],
+        *,
+        n_per_prompt: int,
+        temperature: float,
+        max_tokens: int,
+    ) -> list[list[str]]:
+        """Per-prompt generate (HTTP backends rarely accept heterogeneous batches)."""
+        if not prompts:
+            return []
+        n_per_prompt = max(1, int(n_per_prompt))
+        return [
+            self.generate(p, n=n_per_prompt, temperature=temperature, max_tokens=max_tokens)
+            for p in prompts
+        ]
+
+
+def generate_many(
+    rollout: RolloutBackend,
+    prompts: list[str],
+    *,
+    n_per_prompt: int,
+    temperature: float,
+    max_tokens: int,
+) -> list[list[str]]:
+    """Dispatch packed multi-prompt generation with a safe per-prompt fallback."""
+    if not prompts:
+        return []
+    fn = getattr(rollout, "generate_many", None)
+    if callable(fn):
+        return list(
+            fn(
+                prompts,
+                n_per_prompt=n_per_prompt,
+                temperature=temperature,
+                max_tokens=max_tokens,
+            )
+        )
+    return [
+        list(
+            rollout.generate(
+                p, n=n_per_prompt, temperature=temperature, max_tokens=max_tokens,
+            )
+        )
+        for p in prompts
+    ]
 
 
 def make_rollout_backend(

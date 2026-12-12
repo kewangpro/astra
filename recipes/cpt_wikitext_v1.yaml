@@ -12,6 +12,8 @@ description: >
 
 dataset_id: cpt_wikitext
 dataset_rev: 1
+eval_suite: cpt_perplexity
+suite_rev: 1
 
 target_metric:
   eval_loss: 2.5
