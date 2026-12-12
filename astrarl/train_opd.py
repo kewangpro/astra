@@ -10,11 +10,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-import mlx.core as mx
-import mlx.nn as nn
-import mlx.optimizers as optim
 import yaml
-from mlx.utils import tree_flatten, tree_map
 
 from astrarl.opd_math import (
     center_group_advantages,
@@ -26,6 +22,11 @@ from astrarl.opd_math import (
 )
 
 def run_opd_train(args, hooks) -> None:
+    import mlx.core as mx
+    import mlx.nn as nn
+    import mlx.optimizers as optim
+    from mlx.utils import tree_flatten, tree_map
+
     if args.prompt_template:
         tmpl_path = Path(args.prompt_template)
         if not tmpl_path.exists():

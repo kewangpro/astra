@@ -3,11 +3,7 @@ from __future__ import annotations
 import json, random, sys, time
 from pathlib import Path
 from typing import Any
-import mlx.core as mx
-import mlx.nn as nn
-import mlx.optimizers as optim
 import yaml
-from mlx.utils import tree_flatten, tree_map
 from astratune.rlcd_math import (
     fit_prompt, leave_one_out_advantages, pathwise_option_loss, proper_score,
     readout_logit_grads, score_function_loss, softmax, standard_brier,
@@ -21,6 +17,11 @@ from astratune.lora_io import (
 )
 
 def run_rlcd_train(args, hooks) -> None:
+    import mlx.core as mx
+    import mlx.nn as nn
+    import mlx.optimizers as optim
+    from mlx.utils import tree_flatten, tree_map
+
     # conductor_min is only needed if something still imports routing_prompt;
     # decision cases use decision_prompt.build_decision_prompt exclusively.
     if args.prompt_template:

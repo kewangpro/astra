@@ -4,11 +4,7 @@ from dataclasses import asdict
 import json, random, sys, time
 from pathlib import Path
 from typing import Any
-import mlx.core as mx
-import mlx.nn as nn
-import mlx.optimizers as optim
 import yaml
-from mlx.utils import tree_flatten, tree_map
 from astratune.dpo_math import dpo_loss
 from astratune.lora_io import (
     apply_lora,
@@ -19,6 +15,11 @@ from astratune.lora_io import (
 )
 
 def run_dpo_train(args, hooks) -> None:
+    import mlx.core as mx
+    import mlx.nn as nn
+    import mlx.optimizers as optim
+    from mlx.utils import tree_flatten, tree_map
+
     # Apply prompt template before loading so ROUTING_SYSTEM_TEMPLATE is correct.
     if args.prompt_template:
         import prepare_finetune_data as pfd

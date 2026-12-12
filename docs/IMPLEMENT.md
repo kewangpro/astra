@@ -6,7 +6,7 @@ This document outlines the architectural implementation roadmap for `ASTRA` in *
 
 | Epoch | Focus & Strategic Capabilities | Encompassed Phases | ~n | Status |
 |---|---|---|---|---|
-| **Epoch 1: Core Autonomous Engine & Resilience** | End-to-end loop, GAN critique, self-healing codegen, escalating pivots, regression rollback, vector memory, crash-isolated MLX inference | 1–16, 132 | 17 | ✅ |
+| **Epoch 1: Core Autonomous Engine & Resilience** | End-to-end loop, GAN critique, self-healing codegen, escalating pivots, regression rollback, vector memory, crash-isolated MLX inference & lazy MLX/OpenMP crash hardening | 1–16, 132, 150 | 18 | ✅ |
 | **Epoch 2: High-Throughput RL & Lookahead** | Snake/Tetris Gym envs, lookahead DQN/PPO/A2C, flood-fill features, curriculum | 17–24, 31–32 | 10 | ✅ |
 | **Epoch 3: Distributed Post-Training Foundation** | SSH Mini, DPO/GRPO, Nodes HUD, checkpoint chaining, convergence/ceiling guards | 25–30, 33–41 | 15 | ✅ |
 | **Epoch 4: Distill / RFT / Prompt & Mission Product** | Distill, RFT, prompt tasks; Kanban/completed archive; eval & loop harden; recipe `task_type` authority | 42–50, 67–73, 75–77, 82, 140 | 21 | ✅ |
@@ -3369,3 +3369,11 @@ End-to-end CPT audit caught a guaranteed `eval_loss` omission in `state_machine.
 - [x] **Experiment manifest + CPT/RPT suites (`astrarl/experiment_manifest.py`, `astraeval/suites/{cpt_perplexity,rpt_prefix}.py`, `backend/loop/state_machine.py`)** — `experiment_manifest.json` emitted by CPT, RPT, routing/generic/traj GRPO trainers and Orchestrator post-eval (with real evaluated `current_metrics` & `best_metric`); formal `cpt_perplexity` / `rpt_prefix` registrations stamped on `cpt_wikitext_v1` and `rpt_*`.
 - [x] **Bounded Nemotron fuel (`astradata/nemotron.py`, `astradata/pretrain_corpus.py`, `astradata/registry.py`)** — bounded HF slice materializers with `HF_TOKEN` auth, inline + external `_hf_placeholder` hydration, and no poisoned 0-doc `meta.json` on fetch failure; `nemotron_cc_math` (`4plus`) / `nemotron_pretraining_code` wired into pretrain corpus; templates `nemotron_rpt_math_v1`, `nemotron_cpt_code_v1`, `nemotron_rlvr_grpo_v1`, `nemotron_sft_replay_v1`.
 - [x] **Tests / docs** — `tests/unit/test_improvement_top5.py` + extended rollout/G-RFT regression tests; `IMPROVEMENT.md` kept strictly unimplemented-only (with Phase 149 pointer); `DESIGN.md` / `PRD.md` / `RECIPES.md` / `UX_SPEC.md` synced to packed/async, G-RFT, suites, Nemotron, and think-collapse log lines. Full suite: **1629 passed**.
+
+## Phase 150: macOS MLX lazy-import & OpenMP/OpenBLAS crash hardening (2026-12-11, Epoch 1)
+
+*Incident:* `Python-2026-12-11-213414.ips` (`EXC_CRASH SIGABRT`) aborted during `PyInit_core` → `mlx::core::metal::Device::Device()` (`-[__NSArray0 objectAtIndex:]`) when importing a trainer module inside a sandboxed shell without Metal GPU access; macOS native OpenMP/OpenBLAS thread-pool collisions also risk `SIGABRT` / `SIGSEGV` when Torch and NumPy coexist.
+
+- [x] **Deferred `mlx.core` imports across all MLX trainers** — moved top-level `import mlx.core as mx`, `mlx.nn`, `mlx.optimizers`, and `mlx.utils` inside `run_*` in `astrarl/train_grpo_routing.py`, `astrarl/train_grpo_traj.py`, `astrarl/train_opd.py`, `astratune/train_dpo.py`, and `astratune/train_rlcd.py` (matching `train_grpo_generic.py` and `train_rpt.py`).
+- [x] **macOS OpenBLAS / OpenMP safety defaults (`scripts/run_backend.sh`, `tests/conftest.py`)** — set `OPENBLAS_NUM_THREADS=1`, `OMP_NUM_THREADS=1`, `VECLIB_MAXIMUM_THREADS=1`, and `KMP_DUPLICATE_LIB_OK=TRUE` defaults to prevent native thread-pool and duplicate `libomp` aborts.
+- [x] **Tests & docs** — added `test_mlx_trainer_modules_defer_mlx_core_import` in `tests/unit/test_astrarl_rollout.py` (verifies all 7 MLX trainer modules import cleanly in a Metal-less sandbox without loading `mlx.core`); synced `docs/DESIGN.md` and `docs/IMPLEMENT.md`. Full suite: **1630 passed**.

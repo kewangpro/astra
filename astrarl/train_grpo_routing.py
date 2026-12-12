@@ -5,16 +5,10 @@ Missions execv ``python -m astrarl.cli grpo``. Use-case hooks (oracle, case pool
 from __future__ import annotations
 
 import random
+import threading
 import time
 from pathlib import Path
 from typing import Any
-
-import mlx.core as mx
-import mlx.nn as nn
-import mlx.optimizers as optim
-from mlx.utils import tree_flatten, tree_map
-
-import threading
 
 from astrarl.grpo_math import grpo_loss_single, ref_log_prob
 from astrarl.mlx_grpo_step import AsyncGroupPrefetcher, collect_groups
@@ -22,6 +16,11 @@ from astrarl.rollout import make_rollout_backend, resolve_clip_epsilons
 
 
 def run_grpo_routing_train(args, hooks) -> None:
+    import mlx.core as mx
+    import mlx.nn as nn
+    import mlx.optimizers as optim
+    from mlx.utils import tree_flatten, tree_map
+
     # Apply --prompt-template before anything else so ROUTING_SYSTEM_TEMPLATE is rebuilt
     # with the correct prompt. CONDUCTOR_PROMPT env var is NOT read here — must use this flag.
     if args.prompt_template:

@@ -468,3 +468,22 @@ def test_mlx_rollout_packed_multi_prompt_reuses_per_prompt_kv_cache(monkeypatch)
     assert caches[0][0] is not caches[1][0]
     assert caches[0][0].meta_state == {"offset": 2}
     assert caches[2][0].meta_state == {"offset": 3}
+
+
+def test_mlx_trainer_modules_defer_mlx_core_import():
+    """Importing MLX trainer modules must not eagerly load mlx.core (Metal abort in sandboxes)."""
+    import subprocess
+    import sys
+
+    code = (
+        "import importlib, sys\n"
+        "for m in ("
+        "'astrarl.train_grpo_routing', 'astrarl.train_grpo_generic', "
+        "'astrarl.train_grpo_traj', 'astrarl.train_opd', "
+        "'astratune.train_dpo', 'astratune.train_rlcd', 'astrapretrain.train_rpt'"
+        "):\n"
+        "    importlib.import_module(m)\n"
+        "assert 'mlx.core' not in sys.modules, 'mlx.core imported eagerly!'\n"
+    )
+    proc = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
+    assert proc.returncode == 0, f"stderr={proc.stderr}"

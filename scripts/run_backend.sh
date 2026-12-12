@@ -13,6 +13,13 @@
 # crash loop cannot spin forever.
 set -u
 
+# Prevent macOS OpenBLAS / OpenMP thread-pool crashes (SIGSEGV in gemm_thread_n
+# or SIGABRT on duplicate libomp init when Torch + NumPy + MLX coexist).
+export OPENBLAS_NUM_THREADS="${OPENBLAS_NUM_THREADS:-1}"
+export OMP_NUM_THREADS="${OMP_NUM_THREADS:-1}"
+export VECLIB_MAXIMUM_THREADS="${VECLIB_MAXIMUM_THREADS:-1}"
+export KMP_DUPLICATE_LIB_OK="${KMP_DUPLICATE_LIB_OK:-TRUE}"
+
 PORT="${1:-8200}"
 UVICORN="${UVICORN:-.venv/bin/uvicorn}"
 MAX_CRASHES="${ASTRA_MAX_CRASHES:-5}"

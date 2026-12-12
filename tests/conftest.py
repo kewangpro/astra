@@ -4,6 +4,12 @@ import os
 import uuid
 from unittest.mock import patch, MagicMock, AsyncMock
 
+# Guard against macOS OpenBLAS/OpenMP native aborts when Torch + NumPy coexist.
+os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
+os.environ.setdefault("OMP_NUM_THREADS", "1")
+os.environ.setdefault("VECLIB_MAXIMUM_THREADS", "1")
+os.environ.setdefault("KMP_DUPLICATE_LIB_OK", "TRUE")
+
 # Keep Matplotlib (imported transitively by stable_baselines3) from rebuilding
 # its font cache into an ephemeral temp dir on every sandboxed / CI pytest run
 # when ~/.matplotlib is not writable (~15s penalty on first SB3 import).

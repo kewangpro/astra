@@ -3,10 +3,6 @@ from __future__ import annotations
 import json, random, sys, time
 from pathlib import Path
 from typing import Any
-import mlx.core as mx
-import mlx.nn as nn
-import mlx.optimizers as optim
-from mlx.utils import tree_flatten, tree_map
 from astradata.traj_convert import agrpo_dict_to_trajectory, turn_token_credits
 from astradata.trajectories import Trajectory, export_trajectories_jsonl
 from astrarl.grpo_math import compute_advantages, grpo_loss_single, ref_log_prob
@@ -39,6 +35,11 @@ def _emit_canonical_trajectories(
     return export_trajectories_jsonl(rows, out_path)
 
 def run_grpo_traj_train(args, hooks) -> None:
+    import mlx.core as mx
+    import mlx.nn as nn
+    import mlx.optimizers as optim
+    from mlx.utils import tree_flatten, tree_map
+
     print(f"Loading model: {args.model}")
     model, tokenizer = hooks.mlx_load(args.model)
 
