@@ -31,7 +31,8 @@ pre-training milestones are tracked in [IMPLEMENT.md](IMPLEMENT.md).
 Phase 149 shipped packed/async GRPO, live G-RFT harvest + agrpo traj emit,
 thinking-collapse telemetry + `robustness_context`, `experiment_manifest.json` +
 `cpt_perplexity`/`rpt_prefix`, and bounded Nemotron fuel — see
-[IMPLEMENT.md](IMPLEMENT.md) Phase 149. Gaps below remain unimplemented.
+[IMPLEMENT.md](IMPLEMENT.md) Phase 149. Phase 151 path-verified those Mini
+smokes serially (`scripts/smoke_phase149.sh`). Gaps below remain unimplemented.
 
 **P1 — rollout depth.** `mlx|openai` is enough to A/B a remote vLLM URL; peers
 colocate generation (weight sync, prefix cache, continuous batching). **Gap:**

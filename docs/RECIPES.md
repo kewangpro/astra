@@ -550,12 +550,17 @@ block holds the settings:
   within-group GRPO advantages, DAPO clip-higher (`[0.2, 0.28]`), 4 prefixes/step gradient accumulation, and
   `max_grad_norm: 1.0`. Pivots may adjust `temp`, `num_generations`, and `dynamic_sample_retries`.
 - **`grpo_packed_async_smoke_v1` / `grft_harvest_smoke_v1`:** Phase 149 path-verify recipes — packed
-  `prompts_per_step×K` GRPO latency smoke, and live frozen-generator G-RFT harvest → verified SFT JSONL
-  (`python -m astrarl.cli grft_harvest`).
+  `prompts_per_step×K` GRPO latency smoke (bind `use_case=ensemble` at dispatch), and AgentGym `agrpo` with
+  `token_turn_credit` + canonical `trajectories.jsonl`. Standalone live G-RFT harvest is
+  `python -m astrarl.cli grft_harvest` (not the agrpo mission). Serial Mini runner:
+  [`scripts/smoke_phase149.sh`](../scripts/smoke_phase149.sh) (idle-gate; one mission at a time).
 - **`nemotron_*`:** Bounded Mini-safe Nemotron slices (`nemotron_cc_math` / `nemotron_pretraining_code` /
   `nemotron_rl_math` / `nemotron_post_training`) for RPT, CPT, `mlx_grpo_generic` RLVR, and AstraTune SFT replay.
 - **Smoke recipes** (`*_smoke_v1`): trivially low targets and 1 to 2 iterations on a 1B model. Use them to verify
-  the pipeline, never to judge quality.
+  the pipeline, never to judge quality. On cold 1B, `pass_rate` / `reward_rate` ≥ 0.01 may never be reached, so
+  the Orchestrator can keep iterating after a clean sandbox exit — treat **path artifacts** (clean train log,
+  `experiment_manifest.json`, packed/traj telemetry) as the smoke bar, run **one Mini mission at a time**, and
+  prefer `./scripts/smoke_phase149.sh` over parallel `/recipes/*/dispatch`.
 - **`hstu_ml1m_v1`:** HSTU (`d_model` 64, 2 layers, 2 heads, `max_len` 50, dropout 0.1) trained from scratch with
   a PyTorch loop (`backend/trainers/hstu_train.py`), 5 epochs, batch 256, lr 1e-3. Data is pinned by
   `dataset_id`@`dataset_rev` (`hstu_ml1m`@1, no silent re-download without a revision bump), and the goal metric

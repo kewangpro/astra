@@ -128,7 +128,7 @@ astra/
 ├── astraeval/           # AstraEval — suite_id@rev (incl. cpt_perplexity / rpt_prefix / robustness_context)
 ├── astra_plugin/        # UseCasePlugin contract + loader
 ├── pyproject.toml       # installable platform pkgs (pip install -e .)
-├── scripts/             # run_backend.sh (supervisor), emergency_mirror_astra_packages.sh (mirrors only), train_rubiks_value_net.py (standalone Rubik value-net trainer), train_ops/ (product data and A/B helpers)
+├── scripts/             # run_backend.sh (OpenMP/OpenBLAS-safe supervisor), sync_mini_pkg.sh, smoke_phase149.sh (serial Mini path-verify), emergency_mirror_astra_packages.sh, train_rubiks_value_net.py, train_ops/
 ├── backend/
 │   ├── agent/          # LeadAgent, CriticAgent, CodeGenerator, ErrorAnalyzer, CodeSafetyClassifier, ModelManager, KVCache, inference providers
 │   ├── analysis/       # SpatialAnalyzer (Grad-CAM), PolicyAuditor
@@ -189,6 +189,17 @@ Training sandboxes run locally by default (subprocess using the project `.venv`)
 - `ASTRA_PKG_ROOT=/Users/kewang/astra-pkg` (editable Astra tree on Mini; recipe `astra_pkg_root` overrides)
 
 Recipes also set `finetune_dir` / `python_bin` / `astra_pkg_root` — see [DESIGN.md § 2.6 Remote fine-tune](docs/DESIGN.md).
+
+Keep Mini packages current with `./scripts/sync_mini_pkg.sh`. For Phase 149 path-verify smokes (**one mission at a time**; do not stack concurrent Mini jobs), use:
+
+```bash
+./scripts/sync_mini_pkg.sh
+./scripts/smoke_phase149.sh                  # rpt → packed GRPO → agrpo traj
+RUN_GRFT_CLI=1 ./scripts/smoke_phase149.sh   # + Mini `astrarl.cli grft_harvest`
+SKIP_RPT=1 ./scripts/smoke_phase149.sh       # skip RPT when already verified
+```
+
+Cold 1B smokes may never hit `pass_rate`/`reward_rate` ≥ 0.01 — path-pass is a clean train + expected telemetry/manifest artifacts (see [RECIPES.md](docs/RECIPES.md) smoke notes / [IMPLEMENT.md](docs/IMPLEMENT.md) Phase 151).
 
 | Machine | Role | Models / Load |
 |---|---|---|
