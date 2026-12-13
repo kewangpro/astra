@@ -417,6 +417,8 @@ async def _auto_sync_completed_missions(db: AsyncSession) -> None:
 
     added = False
     for mission in completed_missions:
+        if mission.path_verify:
+            continue
         if mission.id in existing_mission_ids or mission.id[:8].lower() in existing_prefixes:
             continue
         if _mission_deleted_from_registry(mission.id, getattr(mission, "updated_at", None)):

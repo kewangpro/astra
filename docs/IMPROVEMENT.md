@@ -28,15 +28,6 @@ pre-training milestones are tracked in [IMPLEMENT.md](IMPLEMENT.md).
 
 ### Open gaps (ranked)
 
-Phase 149 shipped packed/async GRPO, live G-RFT harvest + agrpo traj emit,
-thinking-collapse telemetry + `robustness_context`, `experiment_manifest.json` +
-`cpt_perplexity`/`rpt_prefix`, and bounded Nemotron fuel — see
-[IMPLEMENT.md](IMPLEMENT.md) Phase 149. Phase 151 path-verified those Mini
-smokes serially (`scripts/smoke_phase149.sh`). Phase 152 shipped evaluation-ruler
-hardening (`path_verify` completion + criterion stamp + Path verify HUD + runner/sync/goal
-polish). Gaps
-below remain unimplemented.
-
 **P1 — rollout depth.** `mlx|openai` is enough to A/B a remote vLLM URL; peers
 colocate generation (weight sync, prefix cache, continuous batching). **Gap:**
 adapter/weight hot-reload into the OpenAI-compat server; optional local
@@ -77,12 +68,10 @@ SFT replay mixing ratios in AstraTune.
 Mini 24 GB memory savings, prohibit feeding the model’s own rollouts as
 privileged context and wire `robustness_context` as a mandatory promotion gate.
 
-**P1 — Evaluation ruler (remaining depth).** Phase 152 shipped criterion stamping,
-smoke `path_verify` completion + Path verify HUD (vs promote Metric Gap), pinned
-`report_window_steps`, and minimal reward-schema v1/v2 ladder extras (see
-[IMPLEMENT.md](IMPLEMENT.md) Phase 152). **Still open:** full three-layer
+**P1 — Evaluation ruler (remaining depth).** Open items beyond Phase 152’s
+criterion stamping and `path_verify` smoke gates: full three-layer
 silver-standard product (programmatic facts → versioned silver → multi-family
-agreement), suite_rev bumps when changing the promote bar, and
+agreement), `suite_rev` bumps when changing the promote bar, and
 autocorrelation-robust GRPO inference beyond the pinned horizon note.
 
 **P1 — Inkling 2 Mini Base as CUDA/Tinker post-train research base (Dec 11).**
@@ -129,7 +118,7 @@ to port looped MoE into MLX.
 | Horizon | Work | Borrow from |
 |---|---|---|
 | **Next** | Capability-aware teacher-excels/student-struggles curation + per-token reward-weighted OPD + assistant-turn history slicing in `astrarl/train_opd.py` & `opd_math.py` | Nanbeige4.3-3B reward-weighted OPD |
-| **Next** | Versioned oracle/`reward-schema` + multi-rung strictness ladder in manifests/suites; pre-specified GRPO report windows; path-artifact smoke bars | arXiv:2612.16742 *When the Gain Is in the Ruler* |
+| **Next** | Three-layer silver-standard eval pipeline, `suite_rev` promotion-bar versioning, and autocorrelation-robust GRPO inference | arXiv:2612.16742 *When the Gain Is in the Ruler* |
 | **Next** | OpenAI-compat adapter/weight hot-reload; optional CUDA SGLang/vLLM colocated gen | verl / NeMo-RL rollout engines |
 | **Next** | GSPO / RLOO / ReMax only where routing or `agrpo` metrics move | DAPO / verl catalog (selective) |
 | **Next** | Larger Nemotron streamed shards + richer RLVR verifiers + SFT replay mix ratios | NVIDIA Nemotron open data / NeMo Gym |

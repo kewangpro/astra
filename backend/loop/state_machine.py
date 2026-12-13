@@ -1879,7 +1879,8 @@ class LoopStateMachine:
                                 value=str(best),
                             )
                         await self._transition(mission_id, MissionStatus.COMPLETED)
-                        await self._crystallize(mission_id, plan, best)
+                        if not _path_verify:
+                            await self._crystallize(mission_id, plan, best)
                         self._terminate_sandbox(mission_id, "completion")
                         return
 
@@ -1922,7 +1923,11 @@ class LoopStateMachine:
                             f"pivot_count={pivot_engine.pivot_count}"
                         ),
                     )
-                    await self._crystallize(mission_id, plan, best)
+                    if not (
+                        (plan or {}).get("path_verify")
+                        or ((plan or {}).get("hyperparameters") or {}).get("path_verify")
+                    ):
+                        await self._crystallize(mission_id, plan, best)
                     self._terminate_sandbox(mission_id, "convergence stall")
                     return
 

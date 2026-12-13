@@ -531,10 +531,12 @@ def run_grpo_routing_train(args, hooks) -> None:
         reward_ladder[schema] = {"pass_rate": float(pr), "n_fail": len(fails)}
         n_routing = len(routing_cases)
         n_pass = round(pr * n_routing)
-        label = f" [{schema}]" if emit_ladder else ""
-        print(f"Pass rate{label}: {pr:.1%} ({n_pass}/{n_routing})")
         if schema == primary_schema:
             pass_rate, failures = float(pr), fails
+            # Keep canonical ``Pass rate:`` prefix unindented for _PASS_RATE_RE.
+            print(f"Pass rate: {pr:.1%} ({n_pass}/{n_routing})")
+        else:
+            print(f"  Pass rate [{schema}]: {pr:.1%} ({n_pass}/{n_routing})")
     if failures:
         print(f"Failures: {failures}")
     else:

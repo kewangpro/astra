@@ -92,6 +92,11 @@ def main(argv: list[str] | None = None) -> None:
     pre.add_argument("--use-case", default="")
     pre.add_argument("--workspace", default="")
     pre.add_argument("--finetune-dir", default="", dest="finetune_dir")
+    # Platform-owned ruler/smoke flags consumed here so product plugins do not
+    # fail with unrecognized arguments when recipes stamp them (Phase 152).
+    pre.add_argument("--path-verify", dest="path_verify", action="store_true")
+    pre.add_argument("--emit-reward-ladder", dest="emit_reward_ladder", action="store_true")
+    pre.add_argument("--report-window-steps", dest="report_window_steps", type=int, default=None)
     known, rest = pre.parse_known_args(argv)
 
     if not known.command or known.command not in _COMMANDS:
@@ -109,6 +114,9 @@ def main(argv: list[str] | None = None) -> None:
         harvest_args.use_case = known.use_case
         harvest_args.workspace = known.workspace or known.finetune_dir or ""
         harvest_args.finetune_dir = harvest_args.workspace
+        harvest_args.path_verify = bool(known.path_verify)
+        harvest_args.emit_reward_ladder = bool(known.emit_reward_ladder)
+        harvest_args.report_window_steps = known.report_window_steps
         _COMMANDS[known.command](harvest_args)
         return
 
@@ -151,6 +159,18 @@ def main(argv: list[str] | None = None) -> None:
     args.workspace = workspace
     if not getattr(args, "finetune_dir", None):
         args.finetune_dir = workspace
+    if known.path_verify:
+        args.path_verify = True
+    elif not hasattr(args, "path_verify"):
+        args.path_verify = False
+    if known.emit_reward_ladder:
+        args.emit_reward_ladder = True
+    elif not hasattr(args, "emit_reward_ladder"):
+        args.emit_reward_ladder = False
+    if known.report_window_steps is not None:
+        args.report_window_steps = known.report_window_steps
+    elif not hasattr(args, "report_window_steps"):
+        args.report_window_steps = None
 
     _COMMANDS[known.command](args)
 

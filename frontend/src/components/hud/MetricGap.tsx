@@ -36,12 +36,15 @@ function PathVerifyPanel({ mission }: { mission: Mission }) {
 
   const tm = mission.target_metric;
   const metricHint = (() => {
-    if (!tm || Object.keys(tm).length === 0) return null;
-    const name = Object.keys(tm)[0];
-    const raw = parseFloat(mission.best_metric_value ?? "0");
-    const isRate =
-      name.endsWith("_rate") || name.endsWith("_pct") || name === "pass_rate";
-    const val = isRate ? `${(raw * 100).toFixed(1)}%` : raw.toFixed(2);
+    if (!tm || Object.keys(tm).length === 0 || mission.best_metric_value == null) {
+      return null;
+    }
+    const [name, targetVal] = Object.entries(tm)[0];
+    const raw = parseFloat(mission.best_metric_value);
+    if (Number.isNaN(raw)) return null;
+    const val = isPercentageMetric(name, Number(targetVal))
+      ? `${(raw * 100).toFixed(1)}%`
+      : raw.toFixed(3);
     return `${name} ${val} (informational)`;
   })();
 

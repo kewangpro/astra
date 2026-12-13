@@ -25,7 +25,7 @@ TERM_OK='completed'
 TERM_BAD='failed|cancelled|stalled'
 
 die() { echo "ERROR: $*" >&2; exit 1; }
-info() { echo "→ $*"; }
+info() { echo "→ $*" >&2; }
 
 assert_idle() {
   local active

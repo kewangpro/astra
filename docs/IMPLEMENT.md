@@ -3423,11 +3423,6 @@ stops smoke metric-loops without changing promote bars.
   runs without promote-style progress bars. Promote UI unchanged (`UX_SPEC` §2.2).
 - [x] **Docs / diagrams** — README Mini smoke notes; DESIGN remote fine-tune + completion
   gate mermaid; UX_SPEC Path verify panel; RECIPES / IMPROVEMENT synced.
-- [x] **Follow-up hardening** — `smoke_phase149.sh` dispatch retries (HTTP 201); `format_canonical_goal`
-  omits “to achieve …” for `path_verify` recipes; `sync_mini_pkg.sh` rsyncs Ensemble `grpo.py`/`agrpo.py`
-  (`ENSEMBLE_FINETUNE_SRC`); Completed archive **target pass rate** is promote-only (+ path-verify count);
-  Ensemble `astra_recipes/*_smoke` v1.1.0 mirror `path_verify` (product pack, separate repo).
-- [x] **E2E verify (Astra + Ensemble facades)** — `grpo_packed_async_smoke_v1` (`5d625e51-…`) and
-  `grft_harvest_smoke_v1` (`8f193a55-…`) API **completed** with criterion; prior `rpt_smoke_v1`
-  (`fd342530-…`). Restart backend with `make stop` / `make run` only (not orphan `pkill` + duplicate dispatch).
-- [x] **Full pytest** — **1635 passed**.
+- [x] **Follow-up hardening** — `smoke_phase149.sh` dispatch retries (HTTP 201) + `info()` sent to stderr so `MID="$(dispatch ...)"` never captures log lines; `format_canonical_goal` omits “to achieve …” for `path_verify` recipes; `sync_mini_pkg.sh` rsyncs Ensemble `grpo.py`/`agrpo.py` (`ENSEMBLE_FINETUNE_SRC`); `astrarl/cli.py` parses platform ruler flags (`--path-verify`, `--emit-reward-ladder`, `--report-window-steps`) so plugins don't break on unrecognized args; `train_grpo_routing.py` keeps canonical unindented `Pass rate:` for `primary_schema` when emitting the v1/v2 ladder; `path_verify` smokes skip `_crystallize` and `/registry/models` auto-sync; `PathVerifyPanel` hides null metrics and uses `isPercentageMetric`; Completed archive **target pass rate** is promote-only (+ path-verify count); `IMPROVEMENT.md` trimmed to strictly unimplemented work; Ensemble `astra_recipes/*_smoke` v1.1.0 mirror `path_verify` (product pack, separate repo).
+- [x] **E2E verify (Astra + Ensemble facades)** — `grpo_packed_async_smoke_v1` (`5d625e51-…`) and `grft_harvest_smoke_v1` (`8f193a55-…`) API **completed** with criterion; prior `rpt_smoke_v1` (`fd342530-…`). Restart backend with `make stop` / `make run` only (not orphan `pkill` + duplicate dispatch).
+- [x] **Full pytest** — **1637 passed**.
