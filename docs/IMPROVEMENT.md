@@ -74,10 +74,49 @@ SFT replay mixing ratios in AstraTune.
 Mini 24 GB memory savings, prohibit feeding the model’s own rollouts as
 privileged context and wire `robustness_context` as a mandatory promotion gate.
 
+**P1 — Evaluation ruler / measurement sensitivity (arXiv:2612.16742, Dec 10).**
+*When the Gain Is in the Ruler* shows industrial post-train decisions are often
+dominated by the scoring instrument, not the optimizer: on 213 tool-calling
+items, relaxing strictness L0→L3 moves base hits **127→168** (+32.3%) while
+checkpoint/method spread at fixed strictness is only **0–4** items and
+**reorders** which checkpoint looks best; across 14 evals L0→L3 flips 570
+wrong→right and 0 right→wrong. In a 340-step GRPO run, unadjusted OLS reward
+trend is significant only over the first **200** steps (\(t=+2.91\)) and
+vanishes over the full trajectory (\(t=+0.15\)); sliding windows flip sign, so
+naive early-window “GRPO worked” claims are unsafe without pre-specified
+horizons and autocorrelation-robust inference. Disagreement order on a matched
+set: **criterion ≫ sampling > model family**; rubrics also **write into
+weights** (two LoRAs differing only by rubric disagree 74.8% vs 4.6% for seed).
+**Gap for Astra:** version routing/`agrpo` oracles and `reward-schema` in
+`experiment_manifest` / suite rev; report multi-rung strictness ladders (exact
+vs prose-tolerant vs normalized) beside a single promote bar; pin GRPO report /
+promote windows (don’t ship on first-200-step slopes); treat smoke
+`pass_rate`/`reward_rate` targets as rulers that can loop the Orchestrator
+(Phase 151) — prefer path artifacts + versioned criteria over unanchored
+“accuracy.” Adopt their three-layer reference when expert GT is absent:
+programmatic facts → versioned silver → multi-family agreement.
+
+**P1 — Inkling 2 Mini Base as CUDA/Tinker post-train research base (Dec 11).**
+Thinking Machines Lab’s `thinkingmachines/Inkling-2-Mini-Base`
+(https://huggingface.co/thinkingmachines/Inkling-2-Mini-Base, Apache 2.0) is a
+**pre-assistant** multimodal looped MoE checkpoint (26.4B total / 5.4B active;
+middle 12 of 24 layers run 3× shared weights; 8-of-128 experts; up to 512K
+context; ~20GB NVFP4+MXFP8). Intended for character / midtrain / post-train
+research, not chat OOTB; LoRA + raw `/v1/completions` on **Tinker**
+(`thinkingmachines/Inkling-2-Mini-Base`, `:peft:262144` for 256K train) with
+`inkling2_role_colon` renderer (text-only roles; no tools/images/thinking
+effort on the base path). Self-host via SGLang/vLLM/HF needs **≥32GB VRAM**
+(NVIDIA-first). **Gap:** not a Mini MLX drop-in — wire as a CUDA or Tinker
+OpenAI-compat rollout / remote `learner_id` for controlled SFT→RL/OPD from a
+clean base (pairs with ruler-sensitivity experiments and Nanbeige-style OPD),
+not `mlx_community/*-4bit` recipes.
+
 **P2 — scale path.** No FSDP / Megatron / multi-GPU story (intentional for
 Apple-first). If cloud NVIDIA is adopted: wrap **verl** or **NeMo-RL** as a
 remote `learner_id` (e.g. `cuda_grpo_verl`) with checkpoint sync — same SSH
-pattern as Mini — do **not** reimplement HybridFlow inside `astrarl/`.
+pattern as Mini — do **not** reimplement HybridFlow inside `astrarl/`. Inkling
+Base / Tinker is a candidate research substrate on that CUDA path, not a reason
+to port looped MoE into MLX.
 
 ### What not to copy
 
@@ -90,6 +129,10 @@ pattern as Mini — do **not** reimplement HybridFlow inside `astrarl/`.
   replacement for GRPO or cross-model `mlx_opd` — self-rollout privileged context
   drives thinking collapse, hard-task/OOD degradation, and inherited context
   over-trust.
+- Don’t treat a single eval strictness rung or an early GRPO reward window as
+  ground truth (arXiv:2612.16742) — version the ruler and pre-specify horizons.
+- Don’t expect Inkling 2 Mini Base (looped MoE, NVFP4/MXFP8) to replace Mini
+  gemma/llama 4bit MLX smokes; keep it on Tinker/CUDA remote backends.
 - Do keep Gym×RL + `astra_plugin` — clearer than most peers’ env story.
 
 ### Suggested roadmap (unimplemented)
@@ -97,9 +140,11 @@ pattern as Mini — do **not** reimplement HybridFlow inside `astrarl/`.
 | Horizon | Work | Borrow from |
 |---|---|---|
 | **Next** | Capability-aware teacher-excels/student-struggles curation + per-token reward-weighted OPD + assistant-turn history slicing in `astrarl/train_opd.py` & `opd_math.py` | Nanbeige4.3-3B reward-weighted OPD |
+| **Next** | Versioned oracle/`reward-schema` + multi-rung strictness ladder in manifests/suites; pre-specified GRPO report windows; path-artifact smoke bars | arXiv:2612.16742 *When the Gain Is in the Ruler* |
 | **Next** | OpenAI-compat adapter/weight hot-reload; optional CUDA SGLang/vLLM colocated gen | verl / NeMo-RL rollout engines |
 | **Next** | GSPO / RLOO / ReMax only where routing or `agrpo` metrics move | DAPO / verl catalog (selective) |
 | **Next** | Larger Nemotron streamed shards + richer RLVR verifiers + SFT replay mix ratios | NVIDIA Nemotron open data / NeMo Gym |
+| **Next** | Tinker/CUDA remote post-train from Inkling-2-Mini-Base (LoRA + completions; role-colon renderer) | Thinking Machines Inkling 2 Mini Base / Tinker |
 | **Later** | Optional `cuda_grpo_verl` remote worker; optional Ray/multi-SSH RL scheduler | verl as engine, ASTRA as orchestrator |
 
 ---
