@@ -330,7 +330,11 @@ def run_grpo_traj_train(args, hooks) -> None:
     if traj_jsonl.is_file():
         print(f"Canonical trajectories: {traj_jsonl}")
     try:
-        from astrarl.experiment_manifest import maybe_write_from_args
+        from astrarl.experiment_manifest import build_criterion, maybe_write_from_args
+
+        report_window = getattr(args, "report_window_steps", None)
+        if report_window in (None, ""):
+            report_window = int(getattr(args, "iters", 0) or 0) or None
         maybe_write_from_args(
             args,
             step_metrics={
@@ -338,7 +342,17 @@ def run_grpo_traj_train(args, hooks) -> None:
                 "final_pass_rate": pass_rate,
                 "think_collapse_warnings": len(think_guard.warnings),
             },
-            extra={"token_turn_credit": token_credit, "trajectories_path": str(traj_jsonl)},
+            criterion=build_criterion(
+                reward_schema=str(getattr(args, "reward_schema", "") or "agent_gym"),
+                report_window_steps=report_window if report_window is not None else "",
+                path_verify=bool(getattr(args, "path_verify", False)),
+                oracle_id="agent_gym",
+            ),
+            extra={
+                "token_turn_credit": token_credit,
+                "trajectories_path": str(traj_jsonl),
+                "report_window_steps": report_window,
+            },
         )
     except Exception as exc:
         print(f"experiment_manifest skipped: {exc}")

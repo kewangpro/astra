@@ -40,6 +40,7 @@ function isLowerBetterMetric(key: string): boolean {
 }
 
 function getTargetProgress(m: Mission): { targetKey: string; targetVal: number; progressPct: number; isPassed: boolean } | null {
+  if (m.path_verify) return null;
   if (!m.target_metric) return null;
   const entries = Object.entries(m.target_metric);
   if (entries.length === 0) return null;
@@ -333,14 +334,23 @@ export default function CompletedMissionsPage() {
                     <div className="flex items-center justify-between text-xs">
                       <span className="text-[10px] text-[#64748b] flex items-center gap-1 uppercase tracking-wider">
                         <TrendingUp className="w-3 h-3 text-[#4ade80]" />
-                        Achieved
+                        {m.path_verify ? "Path verify" : "Achieved"}
                       </span>
                       <span className="font-semibold font-mono text-[#4ade80]">
-                        {bestValFormatted ?? "—"}
+                        {m.path_verify ? "artifacts" : (bestValFormatted ?? "—")}
                       </span>
                     </div>
 
-                    {targetProgress ? (
+                    {m.path_verify ? (
+                      <div className="text-[10px] text-[#64748b] pt-1 border-t border-[#334155]/60">
+                        Completion bar is artifacts, not the recipe metric
+                        {bestValFormatted != null && (
+                          <span className="block tabular-nums mt-0.5">
+                            metric {bestValFormatted} (informational)
+                          </span>
+                        )}
+                      </div>
+                    ) : targetProgress ? (
                       <div className="space-y-1.5 pt-1.5 border-t border-[#334155]/60">
                         <div className="flex justify-between text-[10px] text-[#94a3b8]">
                           <span className="flex items-center gap-1">

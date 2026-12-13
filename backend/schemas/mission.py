@@ -53,6 +53,7 @@ class MissionRead(BaseModel):
     pivot_escalation_count: Optional[int]
     best_policy_kwargs: Optional[dict]
     host: Optional[str] = None
+    path_verify: bool = False
     last_checkpoint_path: Optional[str]
     error_log: Optional[str]
     created_at: datetime

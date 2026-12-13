@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
-# Phase 149 path-verify smokes — one mission at a time.
+# Phase 149/152 path-verify smokes — one mission at a time.
 #
 # Refuses to dispatch while any non-terminal mission exists.
 # Ordered: rpt_smoke_v1 → grpo_packed_async_smoke_v1 → grft_harvest_smoke_v1
 # Optional Mini CLI: grft_harvest (set RUN_GRFT_CLI=1).
+# Phase 152: path_verify recipes reach true **completed** (no metric-loop / cancel).
 #
 # Usage:
 #   ./scripts/smoke_phase149.sh

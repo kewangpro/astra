@@ -309,7 +309,7 @@ flowchart LR
   Ckpt --> Tourney
 ```
 
-**Remote fine-tune.** Mini holds a product **workspace** (e.g. `~/finetune`) plus an editable Astra tree (`~/astra-pkg` by default) and runs trainers under `~/finetune-env`. Canned wrappers bake a **path triad** (absolute paths at codegen). Train stdout (`sandbox.log`) is SSH-tailed (full-log catch-up on reattach): noise-filtered lines → **`emit_log`** (Event Stream narrative) and metric extractors → **`emit_metric`** (Metric History / Gap / goal). Orchestrator lifecycle stays **`emit_status`**. LogStream is **not** a regex-reconstructed status checklist — unknown trainer banners still appear as `type=log`. Metric-required lines: [`astratune/stdout_contract.py`](../astratune/stdout_contract.py); UX: [UX_SPEC §2.2](UX_SPEC.md). Path-verify smokes set `steps_per_eval` far above train length (baseline + final only). Run Phase 149 Mini smokes **serially** via [`scripts/smoke_phase149.sh`](../scripts/smoke_phase149.sh) (idle-gate; never stack concurrent Mini missions); cold 1B may never hit `pass_rate`/`reward_rate` ≥ 0.01, so path-pass is clean train + telemetry/manifest artifacts rather than Orchestrator **completed**. The DPO/GRPO reliability gate prefers the log's `Eval every N steps` over plan HP and does **not** treat that end-only SPE as pairs-collapsed. DPO and routing GRPO both ensure `<save-dir>/best/` after Final Eval; exit sync can promote final adapters into local `checkpoints/best/` if `best/` was still missing (manifest `file_exists`). Generic GRPO seeds `best/` at baseline on fresh runs (never clobbering an existing `best/adapters.safetensors` on restart) and only promotes on a better `maybe_eval` score — when that score never moves, progress lives in numbered mid-saves and the resume cursor warm-starts directly from `resume_checkpoint_file` on relaunch (zero-copy over SSH).
+**Remote fine-tune.** Mini holds a product **workspace** (e.g. `~/finetune`) plus an editable Astra tree (`~/astra-pkg` by default) and runs trainers under `~/finetune-env`. Canned wrappers bake a **path triad** (absolute paths at codegen). Train stdout (`sandbox.log`) is SSH-tailed (full-log catch-up on reattach): noise-filtered lines → **`emit_log`** (Event Stream narrative) and metric extractors → **`emit_metric`** (Metric History / Gap / goal). Orchestrator lifecycle stays **`emit_status`**. LogStream is **not** a regex-reconstructed status checklist — unknown trainer banners still appear as `type=log`. Metric-required lines: [`astratune/stdout_contract.py`](../astratune/stdout_contract.py); UX: [UX_SPEC §2.2](UX_SPEC.md). Path-verify smokes set `steps_per_eval` far above train length (baseline + final only). Run Mini smokes **serially** via [`scripts/smoke_phase149.sh`](../scripts/smoke_phase149.sh) (idle-gate; never stack concurrent Mini missions). Recipes with `path_verify: true` skip `metric_threshold` in `ManifestGenerator` and complete on sandbox + checkpoint + `experiment_manifest` (criterion stamped; HUD Path verify panel — not promote Metric Gap). Promote recipes keep real bars. The DPO/GRPO reliability gate prefers the log's `Eval every N steps` over plan HP and does **not** treat that end-only SPE as pairs-collapsed. DPO and routing GRPO both ensure `<save-dir>/best/` after Final Eval; exit sync can promote final adapters into local `checkpoints/best/` if `best/` was still missing (manifest `file_exists`). Generic GRPO seeds `best/` at baseline on fresh runs (never clobbering an existing `best/adapters.safetensors` on restart) and only promotes on a better `maybe_eval` score — when that score never moves, progress lives in numbered mid-saves and the resume cursor warm-starts directly from `resume_checkpoint_file` on relaunch (zero-copy over SSH).
 
 ```mermaid
 flowchart LR
@@ -320,12 +320,14 @@ flowchart LR
     Mirror["filter + emit_log"]
     Metrics["metric extractors (pass_rate / mean_reward / loss) + emit_metric"]
     Life["orchestrator emit_status"]
+    Gate{"path_verify?"}
     JSONL[telemetry.jsonl]
     WS["WS /ws/missions/id/telemetry"]
     Recipes --- Paths
     Tail --> Mirror --> JSONL
     Tail --> Metrics --> JSONL
     Life --> JSONL
+    Life --> Gate
     JSONL --> WS
   end
   subgraph mini [Mini_training_host]
@@ -336,12 +338,34 @@ flowchart LR
   end
   subgraph hud [Live_Training_HUD]
     Stream[LogStream_log_plus_lifecycle]
-    Charts[MetricHistory_plus_Gap]
+    Charts[MetricHistory]
+    Gap[MetricGap_promote]
+    PV[PathVerify_checklist]
   end
   Paths -->|"SSH_train.py"| Steps
   Log -->|"SSH_tail_or_catch_up"| Tail
   WS --> Stream
   WS --> Charts
+  Gate -->|no| Gap
+  Gate -->|yes| PV
+  WS --> Gap
+  WS --> PV
+```
+
+```mermaid
+flowchart TD
+  Train[Clean sandbox exit]
+  Art[Checkpoint + experiment_manifest]
+  Crit[criterion in experiment_manifest]
+  PV{path_verify?}
+  DonePV[completed Path verify N/N]
+  Met{metric_threshold met?}
+  DoneProm[completed Goal achieved]
+  Train --> Art --> Crit --> PV
+  PV -->|yes| DonePV
+  PV -->|no| Met
+  Met -->|yes| DoneProm
+  Met -->|no| Loop[Pivot / next iteration]
 ```
 
 | Knob | Typical Mini value | Role |

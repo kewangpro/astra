@@ -514,17 +514,34 @@ def run_grpo_routing_train(args, hooks) -> None:
 
     print("\n=== Final Eval ===")
     model.eval()
-    pass_rate, failures = hooks.run_routing_eval(model, tokenizer, routing_cases, args.eval_max_tokens, schema=args.reward_schema)
-    n_routing = len(routing_cases)
-    n_pass    = round(pass_rate * n_routing)
-    print(f"Pass rate: {pass_rate:.1%} ({n_pass}/{n_routing})")
+    primary_schema = getattr(args, "reward_schema", "v1") or "v1"
+    emit_ladder = bool(
+        getattr(args, "emit_reward_ladder", False)
+        or getattr(args, "path_verify", False)
+    )
+    # Strictness ladder (arXiv:2612.16742): score the same final checkpoint under
+    # both reward-schema rungs when path-verify / emit_reward_ladder is on.
+    schemas = ("v1", "v2") if emit_ladder else (primary_schema,)
+    reward_ladder: dict = {}
+    pass_rate, failures = 0.0, []
+    for schema in schemas:
+        pr, fails = hooks.run_routing_eval(
+            model, tokenizer, routing_cases, args.eval_max_tokens, schema=schema,
+        )
+        reward_ladder[schema] = {"pass_rate": float(pr), "n_fail": len(fails)}
+        n_routing = len(routing_cases)
+        n_pass = round(pr * n_routing)
+        label = f" [{schema}]" if emit_ladder else ""
+        print(f"Pass rate{label}: {pr:.1%} ({n_pass}/{n_routing})")
+        if schema == primary_schema:
+            pass_rate, failures = float(pr), fails
     if failures:
         print(f"Failures: {failures}")
     else:
         print("100% — all routing cases pass ✓")
     if held_out_cases:
         held_out_pass_rate, held_out_failures = hooks.run_routing_eval(
-            model, tokenizer, held_out_cases, args.eval_max_tokens, schema=args.reward_schema
+            model, tokenizer, held_out_cases, args.eval_max_tokens, schema=primary_schema
         )
         n_ho_pass = round(held_out_pass_rate * len(held_out_cases))
         print(f"Held-out pass rate: {held_out_pass_rate:.1%} ({n_ho_pass}/{len(held_out_cases)})")
@@ -540,7 +557,14 @@ def run_grpo_routing_train(args, hooks) -> None:
     print(f"Dynamic resamples: {dynamic_resamples} | flat groups skipped: {flat_groups_skipped}")
     print(f"Total time: {(time.time() - t_start) / 60:.1f} min")
     try:
-        from astrarl.experiment_manifest import maybe_write_from_args
+        from astrarl.experiment_manifest import build_criterion, maybe_write_from_args
+
+        report_window = getattr(args, "report_window_steps", None)
+        if report_window in (None, ""):
+            report_window = int(args.iters)
+        crit_extra = {}
+        if emit_ladder and len(reward_ladder) > 1:
+            crit_extra["reward_schema_ladder"] = reward_ladder
         maybe_write_from_args(
             args,
             step_metrics={
@@ -550,7 +574,18 @@ def run_grpo_routing_train(args, hooks) -> None:
                 "flat_groups_skipped": flat_groups_skipped,
                 "think_collapse_warnings": len(think_guard.warnings),
             },
-            extra={"packed_rollout": True, "async_overlap": async_overlap},
+            criterion=build_criterion(
+                reward_schema=primary_schema,
+                report_window_steps=report_window,
+                path_verify=bool(getattr(args, "path_verify", False)),
+                oracle_id="routing_bare",
+                extra=crit_extra,
+            ),
+            extra={
+                "packed_rollout": True,
+                "async_overlap": async_overlap,
+                "report_window_steps": int(report_window),
+            },
         )
     except Exception as exc:
         print(f"experiment_manifest skipped: {exc}")

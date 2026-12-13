@@ -190,7 +190,7 @@ Training sandboxes run locally by default (subprocess using the project `.venv`)
 
 Recipes also set `finetune_dir` / `python_bin` / `astra_pkg_root` — see [DESIGN.md § 2.6 Remote fine-tune](docs/DESIGN.md).
 
-Keep Mini packages current with `./scripts/sync_mini_pkg.sh`. For Phase 149 path-verify smokes (**one mission at a time**; do not stack concurrent Mini jobs), use:
+Keep Mini packages current with `./scripts/sync_mini_pkg.sh`. For Phase 149/152 path-verify smokes (**one mission at a time**; do not stack concurrent Mini jobs), use:
 
 ```bash
 ./scripts/sync_mini_pkg.sh
@@ -199,7 +199,7 @@ RUN_GRFT_CLI=1 ./scripts/smoke_phase149.sh   # + Mini `astrarl.cli grft_harvest`
 SKIP_RPT=1 ./scripts/smoke_phase149.sh       # skip RPT when already verified
 ```
 
-Cold 1B smokes may never hit `pass_rate`/`reward_rate` ≥ 0.01 — path-pass is a clean train + expected telemetry/manifest artifacts (see [RECIPES.md](docs/RECIPES.md) smoke notes / [IMPLEMENT.md](docs/IMPLEMENT.md) Phase 151).
+Phase 152: `rpt_smoke_v1` / `grpo_packed_async_smoke_v1` / `grft_harvest_smoke_v1` set `path_verify: true` so the Orchestrator reaches API **completed** on clean sandbox + checkpoint + `experiment_manifest` (not the decorative 0.01 metric bar). HUD shows a Path verify checklist instead of Metric Gap ([UX_SPEC §2.2](docs/UX_SPEC.md); [IMPLEMENT.md](docs/IMPLEMENT.md) Phase 152).
 
 | Machine | Role | Models / Load |
 |---|---|---|

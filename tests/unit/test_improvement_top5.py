@@ -78,6 +78,8 @@ def test_cpt_and_rpt_suites_registered():
 
 
 def test_experiment_manifest_written(tmp_path: Path):
+    from astrarl.experiment_manifest import build_criterion
+
     path = write_experiment_manifest(
         tmp_path / "run",
         recipe={"name": "rpt_smoke_v1"},
@@ -90,6 +92,13 @@ def test_experiment_manifest_written(tmp_path: Path):
         step_metrics={"best_score": 0.4},
         learner_id="mlx_rpt",
         task_type="rpt",
+        criterion=build_criterion(
+            reward_schema="v1",
+            report_window_steps=2,
+            path_verify=True,
+            oracle_id="routing_bare",
+            extra={"reward_schema_ladder": {"v1": {"pass_rate": 0.0}, "v2": {"pass_rate": 0.0}}},
+        ),
     )
     assert path.is_file()
     data = json.loads(path.read_text())
@@ -97,6 +106,30 @@ def test_experiment_manifest_written(tmp_path: Path):
     assert data["dataset_ref"] == "rpt_gsm8k@1"
     assert data["suite_ref"] == "rpt_prefix@1"
     assert data["hyperparams"]["prompts_per_step"] == 2
+    assert data["criterion"]["reward_schema"] == "v1"
+    assert data["criterion"]["report_window_steps"] == 2
+    assert data["criterion"]["path_verify"] is True
+    assert "v2" in data["criterion"]["reward_schema_ladder"]
+
+
+def test_path_verify_manifest_skips_metric_threshold():
+    from backend.services.manifest_generator import generate_manifest
+
+    m = generate_manifest(
+        "m-smoke", "smoke", "grpo", {"pass_rate": 0.01}, path_verify=True,
+    )
+    types = [r.check_type for r in m.requirements]
+    assert "metric_threshold" not in types
+    assert "no_sandbox_error" in types
+    assert "file_exists" in types
+    assert any(
+        r.path_pattern == "checkpoints/experiment_manifest.json" for r in m.requirements
+    )
+
+    m2 = generate_manifest(
+        "m-promote", "promote", "grpo", {"pass_rate": 0.85}, path_verify=False,
+    )
+    assert any(r.check_type == "metric_threshold" for r in m2.requirements)
 
 
 def test_nemotron_materializers_offline(tmp_path: Path):

@@ -291,6 +291,20 @@ async def prepare_mission_params(payload: MissionCreate, db: AsyncSession) -> di
             current_plan["suite_id"] = str(suite_id)
             if suite_rev is not None:
                 current_plan["suite_rev"] = int(suite_rev)
+        # Phase 152: path-verify smokes complete on clean artifacts, not promote bars.
+        if recipe_content.get("path_verify"):
+            current_plan["path_verify"] = True
+            hp = dict(current_plan.get("hyperparameters") or {})
+            hp["path_verify"] = True
+            if recipe_content.get("report_window_steps") is not None:
+                hp.setdefault(
+                    "report_window_steps",
+                    int(recipe_content["report_window_steps"]),
+                )
+            elif hp.get("iters") is not None:
+                hp.setdefault("report_window_steps", int(hp["iters"]))
+            hp.setdefault("emit_reward_ladder", True)
+            current_plan["hyperparameters"] = hp
 
         # Ensemble FailSlice → focus_cases when use_case bound and bank has a slice.
         if use_case == "ensemble":

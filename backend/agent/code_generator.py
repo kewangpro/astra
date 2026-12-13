@@ -4036,6 +4036,12 @@ class CodeGenerator:
             _facade_dapo.append(f'prompts_per_step={int(hp["prompts_per_step"])},')
         if hp.get("async_overlap"):
             _facade_dapo.append("async_overlap=True,")
+        if hp.get("path_verify"):
+            _facade_dapo.append("path_verify=True,")
+        if hp.get("emit_reward_ladder"):
+            _facade_dapo.append("emit_reward_ladder=True,")
+        if hp.get("report_window_steps") is not None:
+            _facade_dapo.append(f'report_window_steps={int(hp["report_window_steps"])},')
         _rb = str(hp.get("rollout_backend") or "mlx").lower()
         if _rb and _rb != "mlx":
             _facade_dapo.append(f'rollout_backend="{_rb}",')
@@ -4171,6 +4177,10 @@ class CodeGenerator:
             _extra_agrpo.append(f'ppo_epochs={int(hp["ppo_epochs"])},')
         if hp.get("token_turn_credit") is False:
             _extra_agrpo.append("no_token_turn_credit=True,")
+        if hp.get("path_verify"):
+            _extra_agrpo.append("path_verify=True,")
+        if hp.get("report_window_steps") is not None:
+            _extra_agrpo.append(f'report_window_steps={int(hp["report_window_steps"])},')
         e2e_cases_kwarg = "\n    ".join(_extra_agrpo)
         return {
             "mission_id": mission_id,
@@ -4409,6 +4419,7 @@ class CodeGenerator:
             "entropy_top_k",
             "max_seq_length",
             "seed",
+            "report_window_steps",
         ):
             if hp.get(int_key) is not None:
                 extra_lines.append(f"{int_key}={int(hp[int_key])},")
@@ -4426,6 +4437,8 @@ class CodeGenerator:
             val = str(hp.get(str_key) or "").strip()
             if val:
                 extra_lines.append(f'{str_key}="{val}",')
+        if hp.get("path_verify") or recipe_doc.get("path_verify"):
+            extra_lines.append("path_verify=True,")
         adapter_kwarg = "\n    ".join(extra_lines)
         raw_data = hp.get("data") or hp.get("dataset_path") or ""
         dataset_path = raw_data if raw_data else ("" if dataset_id else "rpt_smoke.jsonl")

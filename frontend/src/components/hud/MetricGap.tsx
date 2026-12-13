@@ -3,12 +3,91 @@
 import {
   LineChart, Line, ResponsiveContainer, Tooltip, ReferenceLine, YAxis,
 } from "recharts";
-import type { Mission, TelemetryEvent } from "@/lib/api";
+import type { ManifestRequirement, Mission, TelemetryEvent } from "@/lib/api";
+import { useMissionManifest } from "@/lib/hooks/useMissions";
 
 interface Props {
   mission: Mission;
   events?: TelemetryEvent[];
 }
+
+function requirementLabel(req: ManifestRequirement): string {
+  if (req.check_type === "no_sandbox_error") return "Sandbox clean";
+  if (req.check_type === "file_exists") {
+    const pat = (req.path_pattern || "").toLowerCase();
+    if (pat.includes("experiment_manifest")) return "experiment_manifest";
+    if (pat.includes("checkpoint") || pat.includes("best") || pat.includes("model")) {
+      return "Checkpoint";
+    }
+  }
+  if (req.check_type === "metric_threshold" && req.metric_name) {
+    return req.metric_name;
+  }
+  return req.description || req.id;
+}
+
+function PathVerifyPanel({ mission }: { mission: Mission }) {
+  const { data: manifest } = useMissionManifest(mission.id);
+  const reqs = manifest?.requirements ?? [];
+  const passed = reqs.filter((r) => r.passed).length;
+  const total = reqs.length;
+  const complete =
+    mission.status === "completed" || (total > 0 && passed === total);
+
+  const tm = mission.target_metric;
+  const metricHint =
+    tm && Object.keys(tm).length > 0
+      ? `${Object.keys(tm)[0]} ${(
+          parseFloat(mission.best_metric_value ?? "0") * 100
+        ).toFixed(1)}% (informational)`
+      : null;
+
+  return (
+    <div className="bg-[#1e293b] border border-[rgba(20,184,166,0.15)] rounded-lg p-5">
+      <div className="flex items-baseline justify-between mb-3 gap-2">
+        <span className="text-xs text-[#94a3b8] tracking-widest uppercase">
+          Path verify
+        </span>
+        <span className="text-[#94a3b8] text-[10px] text-right tabular-nums">
+          {total > 0 ? `${passed}/${total} requirements` : "waiting for checklist"}
+        </span>
+      </div>
+
+      <ul className="space-y-2 mb-3">
+        {reqs.length > 0 ? (
+          reqs.map((req) => (
+            <li key={req.id} className="flex items-start gap-2 text-sm">
+              <span
+                className="mt-0.5 shrink-0 text-xs"
+                style={{ color: req.passed ? "#4ade80" : "#64748b" }}
+              >
+                {req.passed ? "✓" : "○"}
+              </span>
+              <span className={req.passed ? "text-[#e2e8f0]" : "text-[#94a3b8]"}>
+                {requirementLabel(req)}
+              </span>
+            </li>
+          ))
+        ) : (
+          <li className="text-sm text-[#64748b]">Requirements pending…</li>
+        )}
+      </ul>
+
+      <div
+        className="text-xs font-medium mb-1"
+        style={{ color: complete ? "#4ade80" : "#94a3b8" }}
+      >
+        {complete
+          ? `Path verify complete · ${passed || total}/${total || passed || "—"}`
+          : "Completion bar is artifacts, not the recipe metric"}
+      </div>
+      {metricHint && (
+        <div className="text-[10px] text-[#64748b] tabular-nums">{metricHint}</div>
+      )}
+    </div>
+  );
+}
+
 
 function ArcGauge({ pct, achieved }: { pct: number; achieved: boolean }) {
   const R = 40;
@@ -88,6 +167,10 @@ function isPercentageMetric(name: string, targetVal: number): boolean {
 }
 
 export function MetricGap({ mission, events = [] }: Props) {
+  if (mission.path_verify) {
+    return <PathVerifyPanel mission={mission} />;
+  }
+
   const tm = mission.target_metric;
   const [metricName, targetValue] = tm && Object.keys(tm).length > 0
     ? [Object.keys(tm)[0], Object.values(tm)[0] as number]

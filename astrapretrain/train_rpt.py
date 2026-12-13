@@ -698,7 +698,11 @@ def run_rpt_train(
         model, save_dir, args, iteration=iters, best_reward_rate=best_rate,
     )
     try:
-        from astrarl.experiment_manifest import maybe_write_from_args
+        from astrarl.experiment_manifest import build_criterion, maybe_write_from_args
+
+        report_window = getattr(args, "report_window_steps", None)
+        if report_window in (None, ""):
+            report_window = int(iters)
         maybe_write_from_args(
             args,
             step_metrics={
@@ -709,7 +713,14 @@ def run_rpt_train(
                 "skipped_steps": skipped_steps,
                 "think_collapse_warnings": len(think_guard.warnings),
             },
-            extra={"suite_id": "rpt_prefix"},
+            criterion=build_criterion(
+                reward_schema="rpt_prefix_exact",
+                report_window_steps=report_window,
+                path_verify=bool(getattr(args, "path_verify", False)),
+                oracle_id="rpt_prefix",
+                strictness_rung="byte_exact",
+            ),
+            extra={"suite_id": "rpt_prefix", "report_window_steps": int(report_window)},
         )
     except Exception as exc:
         print(f"experiment_manifest skipped: {exc}")

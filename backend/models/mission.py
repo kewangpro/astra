@@ -89,3 +89,12 @@ class Mission(Base):
                 return settings.sandbox_host
             return "local"
         return None
+
+    @property
+    def path_verify(self) -> bool:
+        """Smoke path-verify: complete on artifacts, not promote metric bars (Phase 152)."""
+        plan = self.current_plan if isinstance(self.current_plan, dict) else {}
+        return bool(
+            plan.get("path_verify")
+            or (plan.get("hyperparameters") or {}).get("path_verify")
+        )

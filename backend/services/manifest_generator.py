@@ -54,8 +54,15 @@ def generate_manifest(
     goal: str,
     task_type: str,
     target_metric: dict,
+    *,
+    path_verify: bool = False,
 ) -> RequirementManifest:
-    """Build a RequirementManifest from mission metadata."""
+    """Build a RequirementManifest from mission metadata.
+
+    When ``path_verify`` is True (smoke recipes), skip metric_threshold bars so a
+    clean train + checkpoint + experiment_manifest completes the mission without
+    unreachable cold-1B promote targets (Phase 152 / arXiv:2612.16742).
+    """
     reqs: list[Requirement] = []
     req_idx = 1
 
@@ -83,23 +90,32 @@ def generate_manifest(
         path_pattern=pattern,
     ))
 
-    # ── Performance: one requirement per target_metric entry ─────────────────
-    for metric_name, threshold in target_metric.items():
-        operator = "<=" if metric_name in _LOWER_IS_BETTER else ">="
-        op_word = "at most" if operator == "<=" else "at least"
+    if path_verify:
         reqs.append(Requirement(
             id=_req_id(),
-            description=f"{metric_name} {op_word} {threshold} on validation set",
-            category="performance",
-            check_type="metric_threshold",
-            metric_name=metric_name,
-            threshold=float(threshold),
-            operator=operator,
+            description="experiment_manifest.json written under checkpoints/",
+            category="artifact",
+            check_type="file_exists",
+            path_pattern="checkpoints/experiment_manifest.json",
         ))
+    else:
+        # ── Performance: one requirement per target_metric entry ─────────────
+        for metric_name, threshold in target_metric.items():
+            operator = "<=" if metric_name in _LOWER_IS_BETTER else ">="
+            op_word = "at most" if operator == "<=" else "at least"
+            reqs.append(Requirement(
+                id=_req_id(),
+                description=f"{metric_name} {op_word} {threshold} on validation set",
+                category="performance",
+                check_type="metric_threshold",
+                metric_name=metric_name,
+                threshold=float(threshold),
+                operator=operator,
+            ))
 
     manifest = RequirementManifest(mission_id=mission_id, requirements=reqs)
     logger.info(
-        "ManifestGenerator: generated %d requirements for mission=%s",
-        len(reqs), mission_id,
+        "ManifestGenerator: generated %d requirements for mission=%s path_verify=%s",
+        len(reqs), mission_id, path_verify,
     )
     return manifest

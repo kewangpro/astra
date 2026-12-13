@@ -3381,5 +3381,46 @@ End-to-end CPT audit caught a guaranteed `eval_loss` omission in `state_machine.
 ## Phase 151: Phase 149 Mini path-verify + serial smoke runner (2026-12-12, Epoch 9)
 
 - [x] **Mini serial path-verify** — after `./scripts/sync_mini_pkg.sh`, verified one-at-a-time on Mini: `cpt_smoke_v1` (API **completed**); `rpt_smoke_v1` / `grpo_packed_async_smoke_v1` / `grft_harvest_smoke_v1` path artifacts (`experiment_manifest.json`, `packed_rollout=1` / `prompts_per_step=2`, `token_turn_credit` + `trajectories.jsonl`); live `python -m astrarl.cli grft_harvest` on Mini wrote `harvest_summary.json` (yield ≥ 1 on gemma-3-1b).
-- [x] **Smoke metric-loop caveat** — cold 1B path-verify recipes with `pass_rate`/`reward_rate` ≥ 0.01 can keep the Orchestrator iterating forever after a clean sandbox exit (target never met). Path-pass = clean train + expected telemetry/manifest artifacts; do **not** stack concurrent Mini missions waiting for promote-like completion.
-- [x] **Serial runner (`scripts/smoke_phase149.sh`)** — refuses dispatch while any non-terminal mission exists; runs `rpt_smoke_v1` → `grpo_packed_async_smoke_v1` (`use_case=ensemble`) → `grft_harvest_smoke_v1` (`use_case=ensemble`) serially; optional `RUN_GRFT_CLI=1` Mini harvest. Documented in `README.md` / `RECIPES.md`.
+- [x] **Smoke metric-loop caveat** — cold 1B path-verify recipes with `pass_rate`/`reward_rate` ≥ 0.01 can keep the Orchestrator iterating forever after a clean sandbox exit (target never met). Path-pass = clean train + expected telemetry/manifest artifacts; do **not** stack concurrent Mini missions waiting for promote-like completion. **Superseded for those three smokes by Phase 152 `path_verify`** (true API **completed** without the 0.01 bar).
+- [x] **Serial runner (`scripts/smoke_phase149.sh`)** — refuses dispatch while any non-terminal mission exists; runs `rpt_smoke_v1` → `grpo_packed_async_smoke_v1` (`use_case=ensemble`) → `grft_harvest_smoke_v1` (`use_case=ensemble`) serially; optional `RUN_GRFT_CLI=1` Mini harvest. Documented in `README.md` / `RECIPES.md`. After Phase 152, expects true **completed**.
+
+## Phase 152: Evaluation ruler hardening (2026-12-12, Epoch 10)
+
+arXiv:2612.16742 (*When the Gain Is in the Ruler*): criterion and observation window
+dominate method. Phase 151 cold-1B smokes never hit `pass_rate`/`reward_rate` ≥ 0.01, so
+the Orchestrator looped forever after a clean train. This phase versions the ruler and
+stops smoke metric-loops without changing promote bars.
+
+- [x] **Criterion in `experiment_manifest.json`** — `astrarl/experiment_manifest.py`
+  `build_criterion` / `criterion_from_args` stamp `reward_schema`, `oracle_id`,
+  `report_window_steps`, `path_verify`, optional `strictness_rung` / `criterion_rev` /
+  ladder extras. Threaded through routing/traj GRPO + RPT writers and local loop
+  manifest emit.
+- [x] **Smoke `path_verify` completion gate** — recipes `rpt_smoke_v1`,
+  `grpo_packed_async_smoke_v1`, `grft_harvest_smoke_v1` (v1.1.0) set `path_verify: true`.
+  `ManifestGenerator` skips `metric_threshold` and requires
+  `checkpoints/experiment_manifest.json`; `mission_service` / `state_machine` thread the
+  flag so missions reach **completed** on clean sandbox + artifacts. Promote recipes
+  unchanged.
+- [x] **Pinned GRPO report window** — smoke recipes set `report_window_steps` (= iters);
+  trainers record the horizon in criterion + manifest `extra` (do not treat early-window
+  live reward slopes as promote evidence).
+- [x] **Strictness ladder (minimal)** — routing Final Eval with `path_verify` /
+  `emit_reward_ladder` scores both reward-schema v1 and v2 on the same checkpoint and
+  writes `reward_schema_ladder` into criterion extras (single promote bar unchanged).
+- [x] **Facade / Ensemble CLI** — codegen emits `path_verify=True`; Ensemble
+  `finetune/grpo.py` + `agrpo.py` and `astrapretrain` RPT CLI accept `--path-verify` /
+  `--report-window-steps`. Sync Mini `~/finetune` + `astra-pkg` before smoke.
+- [x] **Tests / docs** — `test_improvement_top5` criterion round-trip;
+  `tests/unit/test_path_verify_gate.py`; `RECIPES.md` smoke notes; IMPROVEMENT ruler P1
+  narrowed to remaining depth. Mini: `rpt_smoke_v1` mission
+  `fd342530-07e6-4baa-8db5-14f3bbcb48e3` reached API **completed** with criterion
+  (`path_verify`, `report_window_steps=1`, `reward_schema=rpt_prefix_exact`) in
+  `experiment_manifest.json`.
+- [x] **Path-verify UX** — `Mission.path_verify` / `MissionRead.path_verify` from plan;
+  HUD swaps Metric Gap for a Path verify checklist (no “−% to close” fighting success);
+  Event Stream emits `Path verify complete · N/N`; grid/completed cards label path-verify
+  runs without promote-style progress bars. Promote UI unchanged (`UX_SPEC` §2.2).
+- [x] **Docs / diagrams** — README Mini smoke notes; DESIGN remote fine-tune + completion
+  gate mermaid; UX_SPEC Path verify panel; RECIPES / IMPROVEMENT synced.
+- [x] **Full pytest** — **1634 passed**.

@@ -97,6 +97,10 @@ def platform_parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p.add_argument("--rollout-api-key", dest="rollout_api_key", default="")
     p.add_argument("--rollout-model", dest="rollout_model", default="default")
     p.add_argument("--seed", type=int, default=0)
+    p.add_argument("--path-verify", dest="path_verify", action="store_true",
+                   help="Path-verify smoke: stamp criterion into experiment_manifest")
+    p.add_argument("--report-window-steps", dest="report_window_steps", type=int, default=None,
+                   help="Pre-specified report/promote horizon for experiment_manifest")
     p.add_argument("--use-case", dest="use_case", default="")
     p.add_argument("--workspace", default="")
     p.add_argument("--finetune-dir", dest="finetune_dir", default="")

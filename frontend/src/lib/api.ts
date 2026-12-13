@@ -14,6 +14,8 @@ export interface Mission {
   current_metric_value: string | null;
   target_metric: Record<string, number> | null;
   host: string | null;    // which node this mission's sandbox is/was running on
+  /** Smoke path-verify: complete on artifacts, not promote metric bars. */
+  path_verify?: boolean;
   last_checkpoint_path?: string | null;
   error_log?: string | null;
   autonomy_mode?: string;

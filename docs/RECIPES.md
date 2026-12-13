@@ -519,9 +519,9 @@ block holds the settings:
 | `reasoning_star_smoke_v1` | `star` | same, 2 iterations | `pass_rate` ≥ 0.01 | Wiring check |
 | `cpt_smoke_v1` | `cpt` (`mlx_cpt`) | `gemma-3-1b-it-4bit`; `cpt_smoke.jsonl` | `eval_loss` ≤ 10 | Full-sequence cross-entropy on a handful of `{"text"}` documents (1 iteration) |
 | `cpt_wikitext_v1` | `cpt` (`mlx_cpt`) | `gemma-3-1b-it-4bit`; `cpt_wikitext@1`; suite `cpt_perplexity` | `eval_loss` ≤ 2.5 | Full-sequence CE with `--pack-sequences`, `--grad-checkpoint`, lowest-`Val loss` `best/` (50 iters) |
-| `rpt_smoke_v1` | `rpt` (`mlx_rpt`) | `gemma-3-1b-it-4bit`; suite `rpt_prefix` | `reward_rate` ≥ 0.01 | A handful of text prefixes, 2 generations each, short completions (1 iteration) |
-| `grpo_packed_async_smoke_v1` | `grpo` | `mlx_grpo_routing`; `prompts_per_step=2` | `pass_rate` ≥ 0.01 | Packed multi-prompt × K latency smoke |
-| `grft_harvest_smoke_v1` | `agrpo` / harvest | `astrarl.cli grft_harvest` | path-verify | Live G-RFT → verified SFT JSONL |
+| `rpt_smoke_v1` | `rpt` (`mlx_rpt`) | `gemma-3-1b-it-4bit`; suite `rpt_prefix` | path_verify (v1.1.0) | A handful of text prefixes, 2 generations each, short completions (1 iteration); completes on clean train + checkpoint + `experiment_manifest` |
+| `grpo_packed_async_smoke_v1` | `grpo` | `mlx_grpo_routing`; `prompts_per_step=2` | path_verify (v1.1.0) | Packed multi-prompt × K latency smoke; `report_window_steps` pinned to iters |
+| `grft_harvest_smoke_v1` | `agrpo` / harvest | `astrarl.cli grft_harvest` | path_verify (v1.1.0) | Live G-RFT → verified SFT JSONL; Orchestrator completes without 0.01 metric bar |
 | `nemotron_rpt_math_v1` | `rpt` | `nemotron_cc_math@1` | `reward_rate` ≥ 0.01 | Bounded Nemotron-CC-Math RPT |
 | `nemotron_cpt_code_v1` | `cpt` | `nemotron_pretraining_code@1` | `eval_loss` | Bounded Nemotron code CPT |
 | `nemotron_rlvr_grpo_v1` | `grpo` | `mlx_grpo_generic` + `nemotron_rl_math@1` | `mean_reward` | Bounded Nemotron RLVR |
@@ -549,18 +549,18 @@ block holds the settings:
   (`max_tokens: 256`, `temp: 0.8`, `dynamic_sample_retries: 2`), and updates 8 LoRA layers (`rank: 16`) with
   within-group GRPO advantages, DAPO clip-higher (`[0.2, 0.28]`), 4 prefixes/step gradient accumulation, and
   `max_grad_norm: 1.0`. Pivots may adjust `temp`, `num_generations`, and `dynamic_sample_retries`.
-- **`grpo_packed_async_smoke_v1` / `grft_harvest_smoke_v1`:** Phase 149 path-verify recipes — packed
+- **`grpo_packed_async_smoke_v1` / `grft_harvest_smoke_v1`:** Phase 149–152 path-verify recipes — packed
   `prompts_per_step×K` GRPO latency smoke (bind `use_case=ensemble` at dispatch), and AgentGym `agrpo` with
   `token_turn_credit` + canonical `trajectories.jsonl`. Standalone live G-RFT harvest is
   `python -m astrarl.cli grft_harvest` (not the agrpo mission). Serial Mini runner:
   [`scripts/smoke_phase149.sh`](../scripts/smoke_phase149.sh) (idle-gate; one mission at a time).
 - **`nemotron_*`:** Bounded Mini-safe Nemotron slices (`nemotron_cc_math` / `nemotron_pretraining_code` /
   `nemotron_rl_math` / `nemotron_post_training`) for RPT, CPT, `mlx_grpo_generic` RLVR, and AstraTune SFT replay.
-- **Smoke recipes** (`*_smoke_v1`): trivially low targets and 1 to 2 iterations on a 1B model. Use them to verify
-  the pipeline, never to judge quality. On cold 1B, `pass_rate` / `reward_rate` ≥ 0.01 may never be reached, so
-  the Orchestrator can keep iterating after a clean sandbox exit — treat **path artifacts** (clean train log,
-  `experiment_manifest.json`, packed/traj telemetry) as the smoke bar, run **one Mini mission at a time**, and
-  prefer `./scripts/smoke_phase149.sh` over parallel `/recipes/*/dispatch`.
+- **Smoke recipes** (`*_smoke_v1`): 1–2 iterations on a 1B model to verify wiring, never quality. Phase 152:
+  `rpt_smoke_v1` / `grpo_packed_async_smoke_v1` / `grft_harvest_smoke_v1` set `path_verify: true` +
+  `report_window_steps` so the Orchestrator **completes** on clean sandbox + checkpoint +
+  `experiment_manifest.json` (criterion stamped; no unreachable 0.01 metric bar). Promote recipes keep
+  real targets. Run **one Mini mission at a time**; prefer `./scripts/smoke_phase149.sh`.
 - **`hstu_ml1m_v1`:** HSTU (`d_model` 64, 2 layers, 2 heads, `max_len` 50, dropout 0.1) trained from scratch with
   a PyTorch loop (`backend/trainers/hstu_train.py`), 5 epochs, batch 256, lr 1e-3. Data is pinned by
   `dataset_id`@`dataset_rev` (`hstu_ml1m`@1, no silent re-download without a revision bump), and the goal metric

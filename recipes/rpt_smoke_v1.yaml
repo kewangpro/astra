@@ -1,5 +1,5 @@
 name: rpt_smoke_v1
-version: "1.0.0"
+version: "1.1.0"
 created_at: "2026-12-02"
 task_type: rpt
 learner_id: mlx_rpt
@@ -8,9 +8,13 @@ description: >
   Platform RPT smoke. A handful of {"text"} prefixes, G=2, short completions.
   Path-verify only — trivial reward-rate target. The corpus ships inside
   astrapretrain/data/rpt_smoke.jsonl and is used when --data is not a file.
+  path_verify completes on clean train + checkpoint + experiment_manifest
+  (Phase 152); do not treat reward_rate ≥ 0.01 as a promote bar.
 
 eval_suite: rpt_prefix
 suite_rev: 1
+path_verify: true
+report_window_steps: 1
 
 target_metric:
   reward_rate: 0.01
@@ -39,3 +43,5 @@ hyperparameters:
   val_split: 0.25
   min_context_chars: 24
   continuation_chars: 16
+  path_verify: true
+  report_window_steps: 1

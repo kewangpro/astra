@@ -32,7 +32,9 @@ Phase 149 shipped packed/async GRPO, live G-RFT harvest + agrpo traj emit,
 thinking-collapse telemetry + `robustness_context`, `experiment_manifest.json` +
 `cpt_perplexity`/`rpt_prefix`, and bounded Nemotron fuel — see
 [IMPLEMENT.md](IMPLEMENT.md) Phase 149. Phase 151 path-verified those Mini
-smokes serially (`scripts/smoke_phase149.sh`). Gaps below remain unimplemented.
+smokes serially (`scripts/smoke_phase149.sh`). Phase 152 shipped evaluation-ruler
+hardening (`path_verify` completion + criterion stamp + Path verify HUD). Gaps
+below remain unimplemented.
 
 **P1 — rollout depth.** `mlx|openai` is enough to A/B a remote vLLM URL; peers
 colocate generation (weight sync, prefix cache, continuous batching). **Gap:**
@@ -74,27 +76,13 @@ SFT replay mixing ratios in AstraTune.
 Mini 24 GB memory savings, prohibit feeding the model’s own rollouts as
 privileged context and wire `robustness_context` as a mandatory promotion gate.
 
-**P1 — Evaluation ruler / measurement sensitivity (arXiv:2612.16742, Dec 10).**
-*When the Gain Is in the Ruler* shows industrial post-train decisions are often
-dominated by the scoring instrument, not the optimizer: on 213 tool-calling
-items, relaxing strictness L0→L3 moves base hits **127→168** (+32.3%) while
-checkpoint/method spread at fixed strictness is only **0–4** items and
-**reorders** which checkpoint looks best; across 14 evals L0→L3 flips 570
-wrong→right and 0 right→wrong. In a 340-step GRPO run, unadjusted OLS reward
-trend is significant only over the first **200** steps (\(t=+2.91\)) and
-vanishes over the full trajectory (\(t=+0.15\)); sliding windows flip sign, so
-naive early-window “GRPO worked” claims are unsafe without pre-specified
-horizons and autocorrelation-robust inference. Disagreement order on a matched
-set: **criterion ≫ sampling > model family**; rubrics also **write into
-weights** (two LoRAs differing only by rubric disagree 74.8% vs 4.6% for seed).
-**Gap for Astra:** version routing/`agrpo` oracles and `reward-schema` in
-`experiment_manifest` / suite rev; report multi-rung strictness ladders (exact
-vs prose-tolerant vs normalized) beside a single promote bar; pin GRPO report /
-promote windows (don’t ship on first-200-step slopes); treat smoke
-`pass_rate`/`reward_rate` targets as rulers that can loop the Orchestrator
-(Phase 151) — prefer path artifacts + versioned criteria over unanchored
-“accuracy.” Adopt their three-layer reference when expert GT is absent:
-programmatic facts → versioned silver → multi-family agreement.
+**P1 — Evaluation ruler (remaining depth).** Phase 152 shipped criterion stamping,
+smoke `path_verify` completion + Path verify HUD (vs promote Metric Gap), pinned
+`report_window_steps`, and minimal reward-schema v1/v2 ladder extras (see
+[IMPLEMENT.md](IMPLEMENT.md) Phase 152). **Still open:** full three-layer
+silver-standard product (programmatic facts → versioned silver → multi-family
+agreement), suite_rev bumps when changing the promote bar, and
+autocorrelation-robust GRPO inference beyond the pinned horizon note.
 
 **P1 — Inkling 2 Mini Base as CUDA/Tinker post-train research base (Dec 11).**
 Thinking Machines Lab’s `thinkingmachines/Inkling-2-Mini-Base`

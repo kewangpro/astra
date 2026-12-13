@@ -1,5 +1,5 @@
 name: grpo_packed_async_smoke_v1
-version: "1.0.0"
+version: "1.1.0"
 created_at: "2026-12-11"
 task_type: grpo
 learner_id: mlx_grpo_routing
@@ -9,6 +9,11 @@ description: >
   in one batch_generate with per-prompt KV-cache reuse) plus optional
   async_overlap. Bind a routing product ``use_case`` at mission create (e.g.
   ``use_case: ensemble``). Path-verify only — not a promote target.
+  path_verify completes on clean train + checkpoint + experiment_manifest
+  (Phase 152); emits reward-schema v1/v2 ladder extras.
+
+path_verify: true
+report_window_steps: 2
 
 target_metric:
   pass_rate: 0.01
@@ -40,3 +45,7 @@ hyperparameters:
   steps_per_report: 1
   steps_per_eval: 999
   save_every: 2
+  reward_schema: v1
+  path_verify: true
+  emit_reward_ladder: true
+  report_window_steps: 2

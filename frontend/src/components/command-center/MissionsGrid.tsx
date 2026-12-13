@@ -32,6 +32,7 @@ function isLowerBetterMetric(key: string): boolean {
 }
 
 function getTargetProgress(m: Mission): { targetKey: string; targetVal: number; progressPct: number } | null {
+  if (m.path_verify) return null;
   if (!m.target_metric) return null;
   const entries = Object.entries(m.target_metric);
   if (entries.length === 0) return null;
@@ -213,7 +214,17 @@ function MissionCard({ m }: { m: Mission }) {
             </span>
           </div>
 
-          {targetProgress ? (
+          {m.path_verify ? (
+            <div className="flex items-center justify-between text-[10px] text-[#64748b] pt-0.5 border-t border-[rgba(255,255,255,0.04)]">
+              <span className="flex items-center gap-1 uppercase tracking-wider">
+                <Target className="w-2.5 h-2.5 text-[#64748b]" />
+                path verify
+              </span>
+              <span className="font-mono text-[#94a3b8]">
+                {m.status === "completed" ? "artifacts" : "artifacts ≠ metric"}
+              </span>
+            </div>
+          ) : targetProgress ? (
             <div className="space-y-1 pt-1 border-t border-[rgba(255,255,255,0.04)]">
               <div className="flex justify-between text-[9px] text-[#64748b]">
                 <span className="flex items-center gap-1">

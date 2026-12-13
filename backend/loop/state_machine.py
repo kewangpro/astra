@@ -844,6 +844,10 @@ class LoopStateMachine:
                                 goal=mission.goal,
                                 task_type=plan_task_type,
                                 target_metric=mission.target_metric or {},
+                                path_verify=bool(
+                                    (plan or {}).get("path_verify")
+                                    or ((plan or {}).get("hyperparameters") or {}).get("path_verify")
+                                ),
                             )
                             self._save_manifest(mission_id, manifest)
                             logger.info(
@@ -1799,6 +1803,10 @@ class LoopStateMachine:
                                 goal=mission.goal,
                                 task_type=next_stage.get("task", "grpo"),
                                 target_metric=next_stage.get("target_metric") or {},
+                                path_verify=bool(
+                                    plan.get("path_verify")
+                                    or (plan.get("hyperparameters") or {}).get("path_verify")
+                                ),
                             )
                             self._save_manifest(mission_id, manifest)
 
@@ -1834,8 +1842,14 @@ class LoopStateMachine:
                                 self._terminate_sandbox(mission_id, "completion")
                                 return
                 else:
+                    # Path-verify smokes: artifact + clean sandbox is enough
+                    # (arXiv:2612.16742 / Phase 152 — do not loop on unreachable 0.01 bars).
+                    _path_verify = bool(
+                        (plan or {}).get("path_verify")
+                        or ((plan or {}).get("hyperparameters") or {}).get("path_verify")
+                    )
                     target_met = True
-                    if mission.target_metric:
+                    if not _path_verify and mission.target_metric:
                         for tm_name, tm_thresh in mission.target_metric.items():
                             if not _threshold_met(tm_name, tm_thresh, current_metrics, pivot_engine):
                                 target_met = False
@@ -1843,9 +1857,27 @@ class LoopStateMachine:
 
                     if manifest.is_complete() and target_met:
                         best = pivot_engine.best_metric_value()
-                        logger.info("LoopStateMachine: manifest complete and target met! mission=%s metrics=%s", mission_id, current_metrics)
-                        await emit_status(mission_id, "Goal achieved!", event_type="success",
-                                          value=str(best))
+                        summary = manifest.summary()
+                        if _path_verify:
+                            logger.info(
+                                "LoopStateMachine: path_verify complete mission=%s %d/%d reqs metrics=%s",
+                                mission_id, summary["passed"], summary["total"], current_metrics,
+                            )
+                            await emit_status(
+                                mission_id,
+                                f"Path verify complete · {summary['passed']}/{summary['total']}",
+                                event_type="success",
+                                value=f"{summary['passed']}/{summary['total']}",
+                            )
+                        else:
+                            logger.info(
+                                "LoopStateMachine: manifest complete and target met! mission=%s metrics=%s",
+                                mission_id, current_metrics,
+                            )
+                            await emit_status(
+                                mission_id, "Goal achieved!", event_type="success",
+                                value=str(best),
+                            )
                         await self._transition(mission_id, MissionStatus.COMPLETED)
                         await self._crystallize(mission_id, plan, best)
                         self._terminate_sandbox(mission_id, "completion")
@@ -2418,6 +2450,11 @@ class LoopStateMachine:
         }
         if current_metrics:
             step_metrics["current_metrics"] = dict(current_metrics)
+        from astrarl.experiment_manifest import build_criterion
+
+        report_window = hp.get("report_window_steps")
+        if report_window in (None, ""):
+            report_window = hp.get("iters")
         write_experiment_manifest(
             ckpt_dir,
             recipe={
@@ -2440,7 +2477,16 @@ class LoopStateMachine:
             learner_id=str(plan.get("learner_id") or ""),
             task_type=str(plan.get("task_type") or ""),
             step_metrics=step_metrics,
-            extra={"mission_id": mission_id},
+            criterion=build_criterion(
+                reward_schema=str(hp.get("reward_schema") or ""),
+                report_window_steps=report_window if report_window not in (None, "") else "",
+                path_verify=bool(plan.get("path_verify") or hp.get("path_verify")),
+                oracle_id=str(plan.get("suite_id") or hp.get("eval_suite") or ""),
+            ),
+            extra={
+                "mission_id": mission_id,
+                "report_window_steps": report_window,
+            },
         )
 
     async def _save_plan(self, mission_id: str, plan: dict) -> None:
@@ -3639,11 +3685,16 @@ class LoopStateMachine:
                 return manifest
             except Exception as exc:
                 logger.warning("LoopStateMachine: could not load manifest for %s: %s — regenerating", mission_id, exc)
+        path_verify = bool(
+            current_plan.get("path_verify")
+            or (current_plan.get("hyperparameters") or {}).get("path_verify")
+        )
         manifest = generate_manifest(
             mission_id=mission_id,
             goal=mission.goal,
             task_type=task_type_for_manifest,
             target_metric=target_metric_for_manifest,
+            path_verify=path_verify,
         )
         manifest.save(path)
         return manifest
