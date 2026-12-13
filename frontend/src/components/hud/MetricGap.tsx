@@ -35,12 +35,15 @@ function PathVerifyPanel({ mission }: { mission: Mission }) {
     mission.status === "completed" || (total > 0 && passed === total);
 
   const tm = mission.target_metric;
-  const metricHint =
-    tm && Object.keys(tm).length > 0
-      ? `${Object.keys(tm)[0]} ${(
-          parseFloat(mission.best_metric_value ?? "0") * 100
-        ).toFixed(1)}% (informational)`
-      : null;
+  const metricHint = (() => {
+    if (!tm || Object.keys(tm).length === 0) return null;
+    const name = Object.keys(tm)[0];
+    const raw = parseFloat(mission.best_metric_value ?? "0");
+    const isRate =
+      name.endsWith("_rate") || name.endsWith("_pct") || name === "pass_rate";
+    const val = isRate ? `${(raw * 100).toFixed(1)}%` : raw.toFixed(2);
+    return `${name} ${val} (informational)`;
+  })();
 
   return (
     <div className="bg-[#1e293b] border border-[rgba(20,184,166,0.15)] rounded-lg p-5">

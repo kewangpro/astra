@@ -168,9 +168,13 @@ Mission creation and recipe dispatch contracts are in [DESIGN.md § 3](docs/DESI
 
 ```bash
 make run    # start backend (port 8200, auto-restarted if it crashes) + frontend (port 3200)
-make stop   # stop both
+make stop   # stop both (SIGTERM supervisor in logs/backend.pid, then clear :8200 / :3200)
 make ports  # show port status for all services
 ```
+
+After changing **backend Python**, use `make stop` then `make run` so one supervisor owns port 8200.
+Avoid ad-hoc `pkill` on uvicorn while missions are active — startup recovery may leave duplicate loops.
+Do not dispatch test smokes while another mission is still running on the Mini.
 
 ## Strategic Development Milestones
 
@@ -190,7 +194,7 @@ Training sandboxes run locally by default (subprocess using the project `.venv`)
 
 Recipes also set `finetune_dir` / `python_bin` / `astra_pkg_root` — see [DESIGN.md § 2.6 Remote fine-tune](docs/DESIGN.md).
 
-Keep Mini packages current with `./scripts/sync_mini_pkg.sh`. For Phase 149/152 path-verify smokes (**one mission at a time**; do not stack concurrent Mini jobs), use:
+Keep Mini packages current with `./scripts/sync_mini_pkg.sh` (syncs `astra-pkg` and, when present, Ensemble `finetune/grpo.py` + `agrpo.py` via `ENSEMBLE_FINETUNE_SRC`). For Phase 149/152 path-verify smokes (**one mission at a time**; do not stack concurrent Mini jobs), use:
 
 ```bash
 ./scripts/sync_mini_pkg.sh
@@ -199,7 +203,12 @@ RUN_GRFT_CLI=1 ./scripts/smoke_phase149.sh   # + Mini `astrarl.cli grft_harvest`
 SKIP_RPT=1 ./scripts/smoke_phase149.sh       # skip RPT when already verified
 ```
 
-Phase 152: `rpt_smoke_v1` / `grpo_packed_async_smoke_v1` / `grft_harvest_smoke_v1` set `path_verify: true` so the Orchestrator reaches API **completed** on clean sandbox + checkpoint + `experiment_manifest` (not the decorative 0.01 metric bar). HUD shows a Path verify checklist instead of Metric Gap ([UX_SPEC §2.2](docs/UX_SPEC.md); [IMPLEMENT.md](docs/IMPLEMENT.md) Phase 152).
+Path-verify smokes set `path_verify: true` so the Orchestrator reaches API **completed** on clean
+sandbox + checkpoint + `experiment_manifest` (not the decorative 0.01 metric bar). Platform recipes:
+`rpt_smoke_v1`, `grpo_packed_async_smoke_v1`, `grft_harvest_smoke_v1`. Product pack
+(`ASTRA_PRODUCT_RECIPES=ensemble:…`) smoke YAMLs v1.1.0+ use the same gate — see Ensemble
+`astra_recipes/README.md`. HUD: Path verify checklist ([UX_SPEC §2.2](docs/UX_SPEC.md);
+[IMPLEMENT.md](docs/IMPLEMENT.md) Phase 152). `smoke_phase149.sh` retries failed dispatches.
 
 | Machine | Role | Models / Load |
 |---|---|---|

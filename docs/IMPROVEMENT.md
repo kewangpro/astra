@@ -33,7 +33,8 @@ thinking-collapse telemetry + `robustness_context`, `experiment_manifest.json` +
 `cpt_perplexity`/`rpt_prefix`, and bounded Nemotron fuel — see
 [IMPLEMENT.md](IMPLEMENT.md) Phase 149. Phase 151 path-verified those Mini
 smokes serially (`scripts/smoke_phase149.sh`). Phase 152 shipped evaluation-ruler
-hardening (`path_verify` completion + criterion stamp + Path verify HUD). Gaps
+hardening (`path_verify` completion + criterion stamp + Path verify HUD + runner/sync/goal
+polish). Gaps
 below remain unimplemented.
 
 **P1 — rollout depth.** `mlx|openai` is enough to A/B a remote vLLM URL; peers

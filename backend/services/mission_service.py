@@ -127,6 +127,20 @@ def _inject_use_case_into_plan(plan: dict[str, Any], use_case: str) -> None:
             stage["hyperparameters"] = shp
 
 
+_PATH_VERIFY_GOAL_SUFFIX = (
+    " Path verify: complete on sandbox + checkpoint + experiment_manifest."
+)
+
+
+def _recipe_path_verify(rc: Optional[dict[str, Any]]) -> bool:
+    if not isinstance(rc, dict):
+        return False
+    if rc.get("path_verify"):
+        return True
+    hp = rc.get("hyperparameters") or {}
+    return bool(isinstance(hp, dict) and hp.get("path_verify"))
+
+
 def format_canonical_goal(
     goal: Optional[str],
     recipe_content: Optional[dict[str, Any]],
@@ -138,20 +152,38 @@ def format_canonical_goal(
     """
     Guarantees every mission displays the standardized format:
       'Train a <env_id> <algo> agent to achieve <target_metric>'
+    Path-verify smokes omit the promote-style target clause.
     """
+    rc = recipe_content if isinstance(recipe_content, dict) else {}
+    path_verify = _recipe_path_verify(rc)
+
     # 1. If explicit goal already contains the target value, return as-is
-    if goal and target_metric and any(_metric_val_in_text(v, goal) for v in target_metric.values()):
+    if (
+        not path_verify
+        and goal
+        and target_metric
+        and any(_metric_val_in_text(v, goal) for v in target_metric.values())
+    ):
         return goal.strip()
 
     # 2. Format target string (e.g. "25.0 score" or "300 lines_cleared")
     target_parts = [f"{v} {k}" for k, v in target_metric.items()]
     target_str = ", ".join(target_parts) if target_parts else ""
 
+    if path_verify:
+        if goal:
+            base = goal.rstrip(".")
+        elif rc.get("description"):
+            base = str(rc["description"]).strip().rstrip(".")
+        else:
+            base = f"Execute recipe {recipe_name or 'custom'}"
+        if _PATH_VERIFY_GOAL_SUFFIX.strip() in base:
+            return base if base.endswith(".") else f"{base}."
+        return f"{base}.{_PATH_VERIFY_GOAL_SUFFIX}"
+
     # If explicit goal is provided, append target if not present
     if goal:
         return f"{goal.rstrip('.')} to achieve {target_str}" if target_str else goal.strip()
-
-    rc = recipe_content if isinstance(recipe_content, dict) else {}
 
     # 3. Canonical RL pattern
     if task_type == "rl":

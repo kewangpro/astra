@@ -327,6 +327,23 @@ def test_format_canonical_goal_appends_target_if_missing():
     assert goal == "Train a Tetris-v0 agent to achieve 200.0 lines_cleared"
 
 
+def test_format_canonical_goal_path_verify_omits_promote_clause():
+    from backend.services.mission_service import format_canonical_goal
+
+    goal = format_canonical_goal(
+        goal=None,
+        recipe_content={
+            "description": "RPT smoke path-verify",
+            "path_verify": True,
+        },
+        task_type="rpt",
+        target_metric={"reward_rate": 0.01},
+    )
+    assert "to achieve" not in goal
+    assert "Path verify" in goal
+    assert "experiment_manifest" in goal
+
+
 def test_infer_use_case_from_goal_markers():
     from backend.services.mission_service import infer_use_case_from_goal, resolve_mission_use_case
 

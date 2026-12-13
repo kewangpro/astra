@@ -553,14 +553,17 @@ block holds the settings:
   `prompts_per_step×K` GRPO latency smoke (bind `use_case=ensemble` at dispatch), and AgentGym `agrpo` with
   `token_turn_credit` + canonical `trajectories.jsonl`. Standalone live G-RFT harvest is
   `python -m astrarl.cli grft_harvest` (not the agrpo mission). Serial Mini runner:
-  [`scripts/smoke_phase149.sh`](../scripts/smoke_phase149.sh) (idle-gate; one mission at a time).
+  [`scripts/smoke_phase149.sh`](../scripts/smoke_phase149.sh) (idle-gate; dispatch retries; one mission at a time).
 - **`nemotron_*`:** Bounded Mini-safe Nemotron slices (`nemotron_cc_math` / `nemotron_pretraining_code` /
   `nemotron_rl_math` / `nemotron_post_training`) for RPT, CPT, `mlx_grpo_generic` RLVR, and AstraTune SFT replay.
 - **Smoke recipes** (`*_smoke_v1`): 1–2 iterations on a 1B model to verify wiring, never quality. Phase 152:
   `rpt_smoke_v1` / `grpo_packed_async_smoke_v1` / `grft_harvest_smoke_v1` set `path_verify: true` +
   `report_window_steps` so the Orchestrator **completes** on clean sandbox + checkpoint +
   `experiment_manifest.json` (criterion stamped; no unreachable 0.01 metric bar). Promote recipes keep
-  real targets. Run **one Mini mission at a time**; prefer `./scripts/smoke_phase149.sh`.
+  real targets. Dispatch goal text for `path_verify` recipes ends with “Path verify: complete on
+  sandbox + checkpoint + experiment_manifest” (no “to achieve 0.01 …” promote clause). Ensemble
+  product smokes (`ensemble_*_smoke`, v1.1.0+) follow the same `path_verify` contract when loaded via
+  `ASTRA_PRODUCT_RECIPES`. Run **one Mini mission at a time**; prefer `./scripts/smoke_phase149.sh`.
 - **`hstu_ml1m_v1`:** HSTU (`d_model` 64, 2 layers, 2 heads, `max_len` 50, dropout 0.1) trained from scratch with
   a PyTorch loop (`backend/trainers/hstu_train.py`), 5 epochs, batch 256, lr 1e-3. Data is pinned by
   `dataset_id`@`dataset_rev` (`hstu_ml1m`@1, no silent re-download without a revision bump), and the goal metric

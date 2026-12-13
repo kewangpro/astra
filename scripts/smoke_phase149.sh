@@ -53,11 +53,25 @@ dispatch() {
   local body="${2:-{}}"
   assert_idle
   info "dispatch $recipe body=$body"
-  local resp mid
-  resp="$(curl -sf -X POST "$API/recipes/${recipe}/dispatch" \
-    -H 'Content-Type: application/json' \
-    -d "$body")"
-  mid="$(python3 -c "import json,sys; print(json.load(sys.stdin)['mission_id'])" <<<"$resp")"
+  local resp mid attempt http_code
+  resp=""
+  for attempt in 1 2 3 4 5; do
+    http_code="$(curl -sS -o /tmp/astra_dispatch_body.$$ -w "%{http_code}" -X POST \
+      "$API/recipes/${recipe}/dispatch" \
+      -H 'Content-Type: application/json' \
+      -d "$body")"
+    resp="$(cat /tmp/astra_dispatch_body.$$ 2>/dev/null || true)"
+    rm -f /tmp/astra_dispatch_body.$$
+    if [[ "$http_code" == "201" ]] && [[ -n "$resp" ]]; then
+      break
+    fi
+    info "dispatch attempt $attempt failed http=$http_code body_len=${#resp}"
+    resp=""
+    sleep "$((attempt * 2))"
+  done
+  [[ -n "$resp" ]] || die "dispatch failed after retries (recipe=$recipe)"
+  mid="$(python3 -c "import json,sys; print(json.load(sys.stdin)['mission_id'])" <<<"$resp")" \
+    || die "dispatch JSON invalid: $resp"
   [[ -n "$mid" ]] || die "no mission_id from dispatch: $resp"
   echo "$mid"
 }

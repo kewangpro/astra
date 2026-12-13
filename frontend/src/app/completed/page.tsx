@@ -140,20 +140,26 @@ export default function CompletedMissionsPage() {
   const stats = useMemo(() => {
     const total = completedMissions.length;
     let targetMetCount = 0;
+    let pathVerifyCount = 0;
+    let promoteDenom = 0;
     let totalIterations = 0;
 
     for (const m of completedMissions) {
       totalIterations += m.current_iteration || 0;
+      if (m.path_verify && m.status === "completed") {
+        pathVerifyCount++;
+        continue;
+      }
+      promoteDenom++;
       const prog = getTargetProgress(m);
       if (prog && prog.isPassed) {
-        targetMetCount++;
-      } else if (!prog && m.status === "completed") {
         targetMetCount++;
       }
     }
 
-    const targetMetRate = total > 0 ? Math.round((targetMetCount / total) * 100) : 0;
-    return { total, targetMetRate, totalIterations };
+    const targetMetRate =
+      promoteDenom > 0 ? Math.round((targetMetCount / promoteDenom) * 100) : 0;
+    return { total, targetMetRate, pathVerifyCount, totalIterations };
   }, [completedMissions]);
 
   return (
@@ -190,11 +196,16 @@ export default function CompletedMissionsPage() {
         <div className="bg-[#1e293b]/70 border border-[#334155] rounded-lg p-4 flex items-center justify-between">
           <div>
             <span className="text-[11px] text-[#94a3b8] tracking-wider uppercase block">
-              Target Pass Rate
+              Target pass rate (promote)
             </span>
             <span className="text-2xl font-bold font-mono text-[#14b8a6]">
               {stats.targetMetRate}%
             </span>
+            {stats.pathVerifyCount > 0 && (
+              <span className="text-[10px] text-[#64748b] block mt-1">
+                + {stats.pathVerifyCount} path verify
+              </span>
+            )}
           </div>
           <div className="w-10 h-10 rounded-full bg-[#14b8a6]/10 border border-[#14b8a6]/20 flex items-center justify-center text-[#14b8a6]">
             <Target className="w-5 h-5" />
