@@ -14,6 +14,13 @@ from astratune.lora_io import (
     warm_start_lora,
 )
 
+def dpo_best_metric(pool_rate: float, held_out_rate, holdout_active: bool) -> float:
+    """Score used to pick ``best/``. Held-out wins when a holdout exists."""
+    if holdout_active and held_out_rate is not None:
+        return float(held_out_rate)
+    return float(pool_rate)
+
+
 def run_dpo_train(args, hooks) -> None:
     import mlx.core as mx
     import mlx.nn as nn
@@ -200,12 +207,16 @@ def run_dpo_train(args, hooks) -> None:
     )
     if base_failures:
         print(f"Failures ({len(base_failures)}): {base_failures}")
+    held_out_pass_rate = None
     if held_out_cases:
         held_out_pass_rate, _ = hooks.run_routing_eval(model, tokenizer, held_out_cases, args.eval_max_tokens)
         n_ho_pass = round(held_out_pass_rate * len(held_out_cases))
         print(f"Held-out pass rate: {held_out_pass_rate:.1%} ({n_ho_pass}/{len(held_out_cases)})")
+    else:
+        print("Holdout skipped — best/ stays on full-pool pass rate")
     # Seed best/ from baseline so regressions cannot overwrite a warm-start.
-    best_pass_rate = float(base_pass_rate)
+    # When holdout exists, selection uses held-out, not the pair-pool rate.
+    best_pass_rate = dpo_best_metric(base_pass_rate, held_out_pass_rate, bool(held_out_cases))
     hooks.save_final_adapter(model, save_dir / "best", args)
     print()
     model.train()
@@ -253,17 +264,19 @@ def run_dpo_train(args, hooks) -> None:
                     print(f"Failures ({len(failures)}): {failures}")
                 else:
                     print("All routing cases PASS ✓")
+                held_out_pass_rate = None
                 if held_out_cases:
                     held_out_pass_rate, _ = hooks.run_routing_eval(model, tokenizer, held_out_cases, args.eval_max_tokens)
                     n_ho_pass = round(held_out_pass_rate * len(held_out_cases))
                     print(f"Held-out pass rate: {held_out_pass_rate:.1%} ({n_ho_pass}/{len(held_out_cases)})")
 
-                if pass_rate > best_pass_rate:
-                    best_pass_rate = pass_rate
+                select_rate = dpo_best_metric(pass_rate, held_out_pass_rate, bool(held_out_cases))
+                if select_rate > best_pass_rate:
+                    best_pass_rate = select_rate
                     best_path = save_dir / "best"
                     hooks.save_final_adapter(model, best_path, args)
                     save_best_score(best_path, best_pass_rate)
-                    print(f"New best: {pass_rate:.1%} → saved to {best_path}")
+                    print(f"New best: {select_rate:.1%} → saved to {best_path}")
                 print()
                 model.train()
 
@@ -285,13 +298,15 @@ def run_dpo_train(args, hooks) -> None:
         print(f"Failures: {failures}")
     else:
         print("100% — all routing cases pass ✓")
+    held_out_pass_rate = None
     if held_out_cases:
         held_out_pass_rate, _ = hooks.run_routing_eval(model, tokenizer, held_out_cases, args.eval_max_tokens)
         n_ho_pass = round(held_out_pass_rate * len(held_out_cases))
         print(f"Held-out pass rate: {held_out_pass_rate:.1%} ({n_ho_pass}/{len(held_out_cases)})")
 
-    if pass_rate >= best_pass_rate or not best_adapter_exists(save_dir / "best"):
-        best_pass_rate = pass_rate
+    select_rate = dpo_best_metric(pass_rate, held_out_pass_rate, bool(held_out_cases))
+    if select_rate >= best_pass_rate or not best_adapter_exists(save_dir / "best"):
+        best_pass_rate = select_rate
         best_path = save_dir / "best"
         hooks.save_final_adapter(model, best_path, args)
         save_best_score(best_path, best_pass_rate)

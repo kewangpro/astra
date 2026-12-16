@@ -285,6 +285,8 @@ def _build_sm(agent, codegen, healer, sandbox, evaluator):
     )
     # Override manifest evaluator so tests aren't blocked by missing checkpoint files
     sm._manifest_evaluator = _SkipFileExistsManifestEvaluator()
+    # Loop integration mocks do not run Mini capability evals.
+    sm._measure_capability = lambda *args, **kwargs: 1.0
     return sm
 
 

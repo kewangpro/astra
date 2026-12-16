@@ -1049,3 +1049,8 @@ def test_is_lm_tournament_env_and_hstu_metric_score():
     assert score == 10.66
     assert suite_id == "hstu_hr10"
 
+    better, suite_id = lm_metric_to_score("brier", 0.11)
+    worse, _ = lm_metric_to_score("brier", 0.40)
+    assert suite_id == "decision_calib"
+    assert better > worse
+

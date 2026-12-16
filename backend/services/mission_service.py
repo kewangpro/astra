@@ -323,6 +323,9 @@ async def prepare_mission_params(payload: MissionCreate, db: AsyncSession) -> di
             current_plan["suite_id"] = str(suite_id)
             if suite_rev is not None:
                 current_plan["suite_rev"] = int(suite_rev)
+        cap_suite = recipe_content.get("capability_suite")
+        if cap_suite:
+            current_plan["capability_suite"] = str(cap_suite)
         # Phase 152: path-verify smokes complete on clean artifacts, not promote bars.
         if recipe_content.get("path_verify"):
             current_plan["path_verify"] = True

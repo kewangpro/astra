@@ -7,8 +7,10 @@ import pytest
 
 from astratune.dpo_math import dpo_loss_from_logprobs
 from astratune.rlcd_math import (
+    expected_calibration_error,
     fit_prompt,
     leave_one_out_advantages,
+    nll_score,
     proper_score,
     readout_logit_grads,
     softmax,
@@ -44,6 +46,11 @@ def test_rlcd_brier_proper_score_identity() -> None:
     u = [0.7, 0.2, 0.1]
     y = 0
     assert proper_score(u, y) == pytest.approx(1.0 - standard_brier(u, y))
+
+
+def test_rlcd_nll_and_ece() -> None:
+    assert nll_score([0.5, 0.5], 1) == pytest.approx(-math.log(0.5))
+    assert expected_calibration_error([1.0], [0.0]) == pytest.approx(1.0)
 
 
 def test_rlcd_brier_extremes() -> None:

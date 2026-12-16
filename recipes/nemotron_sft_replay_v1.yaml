@@ -12,8 +12,13 @@ description: >
 dataset_id: nemotron_post_training
 dataset_rev: 1
 
+eval_suite: robustness_context
+suite_rev: 1
+capability_suite: robustness_context
+
 target_metric:
   eval_loss: 20.0
+  robustness_pass_rate: 0.0
 
 metric_ceiling:
   eval_loss: 20.0

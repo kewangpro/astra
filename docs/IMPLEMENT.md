@@ -36,10 +36,10 @@ Living detail for DESIGN §2.5. Phase history below may still cite pre-cutover p
 |---|---|---|
 | **AstraGym** | `astragym/` | Worlds: `reset` / `step`, rewards, eval (`gym_id`) |
 | **AstraRL** | `astrarl/` | Online learners + `python -m astrarl.cli`; rollout, DAPO-lite, math |
-| **AstraTune** | `astratune/` | Offline LM + `python -m astratune.cli`; losses, `ce_loop`, shared `lora_io` |
-| **AstraPreTrain** | `astrapretrain/` | Continued pre-training + `python -m astrapretrain.cli`. CPT (`mlx_cpt`): full-sequence CE on `{"text"}` via `mlx_lm.lora` (`mask_prompt` false, optional `--pack-sequences`, lowest-`Val loss` `best/`), goal `eval_loss`. RPT (`mlx_rpt`): token-boundary + optional entropy-filtered prefix GRPO (`entropy_filter.py`, `nn.value_and_grad`, within-group baseline, DAPO clip-higher) via AstraRL `collect_group` / `grpo_math` and AstraTune `lora_io`, goal `reward_rate`. |
+| **AstraTune** | `astratune/` | Offline LM + `python -m astratune.cli`; losses, `ce_loop`, shared `lora_io`. SFT `best/` is lowest Val loss. DPO `best/` follows held-out pass rate when a golden holdout exists. RLCD uses a frozen train/cal/test split, fits temperature on cal, and keeps `best/` on lowest test Brier. |
+| **AstraPreTrain** | `astrapretrain/` | Continued pre-training + `python -m astrapretrain.cli`. CPT (`mlx_cpt`): full-sequence CE on `{"text"}` via `mlx_lm.lora` (`mask_prompt` false, optional `--pack-sequences`, lowest-`Val loss` `best/`), goal `eval_loss` plus `robustness_context` that does not drop vs the run baseline. RPT (`mlx_rpt`): token-boundary + optional entropy-filtered prefix GRPO (`entropy_filter.py`, `nn.value_and_grad`, within-group baseline, DAPO clip-higher) via AstraRL `collect_group` / `grpo_math` and AstraTune `lora_io`, goal `reward_rate`. |
 | **AstraData** | `astradata/` | `dataset_id@rev` registry, FailSlice bank, HSTU & pretrain corpus builders (`rpt_gsm8k`, `cpt_wikitext`, bounded `nemotron_*`, `pretrain_local`), multi-turn traj + live G-RFT harvest (`trajectories.py`, `grft.py`, `nemotron.py`) |
-| **AstraEval** | `astraeval/` | `suite.run(ckpt) → {primary, case_ids}`, ceilings, FailSlice emit, `tournament_seed`; suites include HSTU / routing / Gym / `cpt_perplexity` / `rpt_prefix` / `robustness_context` |
+| **AstraEval** | `astraeval/` | `suite.run(ckpt) → {primary, case_ids}`, ceilings, FailSlice emit, `tournament_seed`; suites include HSTU / routing / Gym / `cpt_perplexity` / `rpt_prefix` / `decision_calib` / `robustness_context` |
 | **astra_plugin** | `astra_plugin/` | `UseCasePlugin`, `load_use_case`, `validate_hooks` |
 | **Orchestrator** | loop / `recipes/` + packs / sandbox / HUD | Missions, pivots, `task_type`, Data/Eval stamps, suite gate, canned facades |
 | **Product** | importable module | Oracle / cases / prompts / adapters / `bare_eval` — **no** train CLIs; does **not** own suite IDs or dataset revs |
@@ -71,7 +71,7 @@ Living detail for DESIGN §2.5. Phase history below may still cite pre-cutover p
 
 | Continued pre-training `task_type` | AstraPreTrain `learner_id` | Goal metric |
 |---|---|---|
-| `cpt` | `mlx_cpt` | held-out `eval_loss` (full-sequence CE, optional packing, lowest-`Val loss` `best/`). Routing `bare_eval` is not the gate. Recipes: `cpt_smoke_v1`, `cpt_wikitext_v1`. |
+| `cpt` | `mlx_cpt` | held-out `eval_loss` (full-sequence CE, optional packing, lowest-`Val loss` `best/`) and `robustness_pass_rate` that does not drop vs the run baseline. Routing `bare_eval` is not the gate. Recipes: `cpt_smoke_v1`, `cpt_wikitext_v1`. |
 | `rpt` | `mlx_rpt` | held-out `reward_rate` (prefix accuracy, `suite_id="rpt_prefix"`). Routing `bare_eval` is not the gate. Recipes: `rpt_smoke_v1`, `rpt_reasoning_v1`. |
 
 **Ids.** Gym: `gymnasium:<env_id>`, `agent_gym_vector`, `agent_gym_text`, `e2e_stubs`, `routing_prompt`, `generic_jsonl`. RL: `sb3_{ppo,dqn,a2c,sac,td3}`, `mlx_grpo_routing`, `mlx_grpo_generic`, `mlx_grpo_traj`, `mlx_opd`. Tune: `mlx_sft`, `mlx_dpo`, `mlx_distill`, `mlx_rft`, `mlx_star`, `mlx_rlcd`. PreTrain: `mlx_cpt`, `mlx_rpt`.
@@ -86,8 +86,8 @@ Products do not own train entrypoints. They export `UseCasePlugin` (`make_hooks`
 3. CLI delegates remaining argv to `plugin.parse_args(command, rest)` (or `fill_defaults`), then dispatches by pattern:
    - **Hook bag (`grpo`, `grpo_generic`, `agrpo`, `opd`, `dpo`, `rlcd`):** `validate_hooks(command, plugin.make_hooks(command))` against `HOOK_ATTRS_BY_COMMAND` → platform `run_*` loop.
    - **Harvest runner (`distill`, `rft`, `star`):** `plugin.get_runner(command)(args)` → product harvest → `astratune.ce_loop.run_ce_lora_steps`.
-   - **Pure SFT (`sft`):** `astratune.train_sft.run_sft_train(args)` directly over dataset JSONL.
-   - **CPT (`cpt`):** `astrapretrain.train_cpt.run_cpt_train(args)` over `{"text"}` JSONL. Loss is full-sequence (`mask_prompt` false) with optional `--pack-sequences` chunking/packing and lowest-`Val loss` `best/` selection. Goal line is mlx_lm `Iter N: Val loss`, plus `Eval every N steps`. With no `--use-case`, the platform parser uses `astrapretrain/data/cpt_smoke.jsonl`.
+   - **Pure SFT (`sft`):** `astratune.train_sft.run_sft_train(args)` directly over dataset JSONL. `best/` is the lowest Val-loss snapshot; `save_every` aligns to `steps_per_eval`. Mission complete requires `eval_loss` and a capability slice that holds vs the run baseline.
+   - **CPT (`cpt`):** `astrapretrain.train_cpt.run_cpt_train(args)` over `{"text"}` JSONL. Loss is full-sequence (`mask_prompt` false) with optional `--pack-sequences` chunking/packing and lowest-`Val loss` `best/` selection. Goal line is mlx_lm `Iter N: Val loss`, plus `Eval every N steps`. Mission complete also requires `robustness_context` that does not drop vs the run baseline. With no `--use-case`, the platform parser uses `astrapretrain/data/cpt_smoke.jsonl`.
    - **RPT (`rpt`):** `astrapretrain.train_rpt.run_rpt_train(args)` over `{"text"}` JSONL with token-boundary slicing and optional proxy top-$K$ entropy filtering (`entropy_filter.py`). A product plugin may `parse_args` for the data path only. The byte-level prefix-match reward is platform-owned. With no `--use-case`, the platform parser uses the packaged smoke corpus.
 
 Legacy `astrarl.plugins.RewardPlugin` / `astratune.plugins.DatasetPlugin` are step-loop helpers — not the CLI contract. Full call-chain diagram: [DESIGN.md §2.5](DESIGN.md#plugin-call-chain-astra_plugin).
@@ -3426,3 +3426,33 @@ stops smoke metric-loops without changing promote bars.
 - [x] **Follow-up hardening** — `smoke_phase149.sh` dispatch retries (HTTP 201) + `info()` sent to stderr so `MID="$(dispatch ...)"` never captures log lines; `format_canonical_goal` omits “to achieve …” for `path_verify` recipes; `sync_mini_pkg.sh` rsyncs Ensemble `grpo.py`/`agrpo.py` (`ENSEMBLE_FINETUNE_SRC`); `astrarl/cli.py` parses platform ruler flags (`--path-verify`, `--emit-reward-ladder`, `--report-window-steps`) so plugins don't break on unrecognized args; `train_grpo_routing.py` keeps canonical unindented `Pass rate:` for `primary_schema` when emitting the v1/v2 ladder; `path_verify` smokes skip `_crystallize` and `/registry/models` auto-sync; `PathVerifyPanel` hides null metrics and uses `isPercentageMetric`; Completed archive **target pass rate** is promote-only (+ path-verify count); `IMPROVEMENT.md` trimmed to strictly unimplemented work; Ensemble `astra_recipes/*_smoke` v1.1.0 mirror `path_verify` (product pack, separate repo).
 - [x] **E2E verify (Astra + Ensemble facades)** — `grpo_packed_async_smoke_v1` (`5d625e51-…`) and `grft_harvest_smoke_v1` (`8f193a55-…`) API **completed** with criterion; prior `rpt_smoke_v1` (`fd342530-…`). Restart backend with `make stop` / `make run` only (not orphan `pkill` + duplicate dispatch).
 - [x] **Full pytest** — **1637 passed**.
+
+---
+
+## Now — RLCD promote on Brier / ECE / NLL
+
+RLCD `best/` was already lowest trainer Brier (`||u-e_y||^2`). Mission complete used readout `pass_rate`. Ensemble `_report_eval` now also prints `ECE:` and `NLL:`. After temperature fit, Orchestrator RLCD goal eval reads the post-T frozen-test block. `brier`, `ece`, and `nll` are lower-is-better, and completion requires every declared key. AstraEval suite `decision_calib` has primary `brier` and supplies create-time ceilings. Ensemble `ensemble_decision_*` and `ensemble_rlcd_*` recipes declare `brier` first, then `ece` and `nll`. Product `:8082` swap remains Choice A/B + hermetic 190/190. Historical champion Brier set the Brier bars. ECE/NLL were not on those logs, and Mini was unreachable for a remeasure, so those two recipe bars stay at the suite worst-allowed ceilings until the frozen-test remeasure.
+
+## Now — Frozen decision splits
+
+`astratune.train_rlcd` no longer uses routing `split_cases` or mission seed. `astratune.decision_split` dedupes by id, stratifies by `source` + `primitive`, and writes train / cal / test with seed `20261215`. Cal never trains. Focus ids may up-weight train only. Live `eval_cases.yaml` ids that also appear in `--cases` stay in train and cannot enter cal/test. `best/` is still lowest **test** Brier. Cal is unused until temperature fit.
+
+## Now — Temperature on the cal split
+
+After RLCD training, the trainer reloads `best/`, fits scalar T by NLL on cal only, and reprints test `Pass rate` / `Brier` / `ECE` / `NLL` after `Temperature:`. A source gets its own T only when it has at least 30 cal rows. Argmax must match T=1. T is written to `decision_temperature.json` and `adapter_config.json`. Mission complete reads the post-T test block. Mid-run `best/` stays uncalibrated test Brier. Recipe ECE/NLL bars were not remeasured: Mini was unreachable, so D1 ceilings remain until a frozen-test champion eval runs.
+
+## Now — Decision stress slices
+
+Frozen test ids generate three eval-only slices: option permutation (same label), cloned distractor via `load_stress_case` (the product normalizer still rejects duplicate options), and insufficient evidence (`None of the above`, or a Noul with empty context). Each slice prints Brier and accuracy. `decision_calib` stamps those diagnostics. Mission complete stays post-T test Brier + ECE + NLL. A collapsed slice prints `Stress warning` and does not silently pass. Stress rows are not trained.
+
+## Now — SFT best/ is lowest Val loss
+
+`astratune.train_sft` tees `Iter N: Val loss` and copies the lowest-loss numbered snapshot into `best/`, matching CPT. `save_every` is aligned to `steps_per_eval` so that snapshot exists. CPT uses the same save cadence. Local `mlx_lora` missions use the SFT runner instead of copying the final adapter.
+
+## Now — Capability-survival promote
+
+SFT, CPT, and `mlx_lora` still track `eval_loss`. Completion also requires a capability slice that is present and not worse than the run baseline. Platform recipes stamp and the loop runs `robustness_context` (`robustness_pass_rate`). Ensemble SFT and `ensemble_post_training_v1` stage 1 run routing `bare_eval` and require `pass_rate` beside `eval_loss`. Distill, RFT, and STaR stay on their existing routing gates. Path-verify smokes still skip metric bars.
+
+## Now — DPO best/ on held-out
+
+When `held_out_cases` is non-empty, `astratune.train_dpo` selects `best/` on held-out pass rate, including the baseline seed. Stdout still prints full-pool `Pass rate:` and informational `Held-out pass rate:`. If holdout is skipped, selection stays on the full pool and the trainer logs that. Mission complete remains product `bare_eval` of resolved `best/`.

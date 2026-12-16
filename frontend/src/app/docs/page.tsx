@@ -66,7 +66,7 @@ const TASKS: Task[] = [
       {
         name: "DPO",
         taskType: "dpo",
-        body: "Offline preference learning via AstraTune (astratune.make mlx_dpo): oracle-labeled chosen/rejected pairs; summed-sequence DPO loss. Still teaches when every GRPO group would have scored the same.",
+        body: "Offline preference learning via AstraTune (astratune.make mlx_dpo): oracle-labeled chosen/rejected pairs; summed-sequence DPO loss. When a golden holdout exists, best/ follows held-out pass rate. Stdout still prints full-pool Pass rate and informational Held-out pass rate. Mission complete stays product bare_eval. Still teaches when every GRPO group would have scored the same.",
       },
     ],
   },
@@ -92,12 +92,12 @@ const TASKS: Task[] = [
       {
         name: "SFT",
         taskType: "sft",
-        body: "Offline remote MLX SFT (AstraTune mlx_sft) on chat/completion demonstrations, with a held-out split.",
+        body: "Offline remote MLX SFT (AstraTune mlx_sft) on chat/completion demonstrations, with a held-out split. best/ is the lowest Val-loss snapshot. Mission complete requires eval_loss and a capability score that holds vs the run baseline.",
       },
       {
         name: "SFT",
         taskType: "mlx_lora",
-        body: "The same offline supervised update on the local Apple Silicon machine, via MLX LoRA.",
+        body: "The same offline supervised update on the local Apple Silicon machine, via the SFT runner. best/ is the lowest Val-loss snapshot. Mission complete requires eval_loss and robustness_context that holds vs the run baseline.",
       },
       {
         name: "distillation",
@@ -120,12 +120,12 @@ const TASKS: Task[] = [
     id: "continued-pre-training",
     task: "Continued pre-training",
     summary:
-      "AstraPreTrain trains on raw {\"text\"} corpora (local JSONL or versioned AstraData dataset_id@rev such as rpt_gsm8k@1 / cpt_wikitext@1; missing custom paths fail loudly instead of falling back to smoke data). CPT is offline full-sequence cross-entropy with optional sequence chunking/packing and lowest-Val-loss best/ selection. RPT is online GRPO on token-boundary corpus prefixes (with optional top-K Shannon entropy filtering): reward is 1 only when the predicted span is an exact byte-level token-boundary prefix of the ground-truth text. RPT reuses AstraRL collect_group (within-group advantages, DAPO clip-higher) and grpo_math. Routing GRPO stays mlx_grpo_routing.",
+      "AstraPreTrain trains on raw {\"text\"} corpora (local JSONL or versioned AstraData dataset_id@rev such as rpt_gsm8k@1 / cpt_wikitext@1; missing custom paths fail loudly instead of falling back to smoke data). CPT is offline full-sequence cross-entropy with optional sequence chunking/packing and lowest-Val-loss best/ selection. Mission complete requires held-out eval_loss and robustness_context that holds vs the run baseline. RPT is online GRPO on token-boundary corpus prefixes (with optional top-K Shannon entropy filtering): reward is 1 only when the predicted span is an exact byte-level token-boundary prefix of the ground-truth text. RPT reuses AstraRL collect_group (within-group advantages, DAPO clip-higher) and grpo_math. Routing GRPO stays mlx_grpo_routing.",
     algorithms: [
       {
         name: "CPT",
         taskType: "cpt",
-        body: "Offline: LoRA cross-entropy on raw corpus text with the prompt unmasked, optional sequence packing (--pack-sequences), and lowest-Val-loss best/ checkpointing (AstraPreTrain mlx_cpt). Goal metric is held-out eval_loss. Chat prompt/completion fitting stays on SFT.",
+        body: "Offline: LoRA cross-entropy on raw corpus text with the prompt unmasked, optional sequence packing (--pack-sequences), and lowest-Val-loss best/ checkpointing (AstraPreTrain mlx_cpt). Mission complete requires held-out eval_loss and robustness_context that holds vs the run baseline. Chat prompt/completion fitting stays on SFT.",
       },
       {
         name: "RPT",
@@ -151,12 +151,12 @@ const TASKS: Task[] = [
     id: "calibrated-decision",
     task: "Calibrated decision",
     summary:
-      "The decision is a probability distribution over declared option strings after Answer:, not a sampled skill and not a JSON plan. Training uses offline --cases JSONL (empty-rationale stage 1 for Choice). The reported pass rate is readout accuracy. best/ is the lowest Brier checkpoint.",
+      "The decision is a probability distribution over declared option strings after Answer:, not a sampled skill and not a JSON plan. Training uses offline --cases JSONL (empty-rationale stage 1 for Choice) on a frozen train/cal/test split. best/ is the lowest frozen-test Brier checkpoint. After temperature fit on cal, mission complete requires post-temperature test brier, ece, and nll. Readout pass rate is diagnostic. Stress slices are eval-only.",
     algorithms: [
       {
         name: "RLCD",
         taskType: "rlcd",
-        body: "Offline cases via AstraTune mlx_rlcd (astratune.rlcd_math Brier/log). Routing-only or foundation → specialize → focus on decision_prompt JSONL via product recipes. empty_rationale pivots are no-ops. Dispatch only via Astra missions.",
+        body: "Offline cases via AstraTune mlx_rlcd (astratune.rlcd_math Brier/log). Routing-only or foundation → specialize → focus on decision_prompt JSONL via product recipes. Temperature is fit on the cal split. Mission gate is post-temperature test brier, ece, and nll. empty_rationale pivots are no-ops. Dispatch only via Astra missions. Product :8082 swap stays Choice A/B + hermetic 190/190.",
       },
     ],
   },

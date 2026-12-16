@@ -67,7 +67,8 @@ def test_ensemble_post_training_v1_recipe_structure():
     # Stage 1: SFT
     assert stages[0]["stage"] == 1
     assert stages[0]["task"] == "sft"
-    assert stages[0]["target_metric"] == {"eval_loss": 0.80}
+    assert stages[0]["target_metric"]["eval_loss"] == 0.80
+    assert "pass_rate" in stages[0]["target_metric"]
 
     # Stage 2: DPO
     assert stages[1]["stage"] == 2

@@ -6,12 +6,16 @@ learner_id: mlx_cpt
 domain: nlp
 description: >
   Platform CPT smoke. A handful of {"text"} documents, full-sequence
-  cross-entropy (mask_prompt false). Path-verify only — trivial eval_loss
-  ceiling. Uses the packaged astrapretrain/data/cpt_smoke.jsonl corpus when
-  --data is omitted or set to cpt_smoke.jsonl.
+  cross-entropy (mask_prompt false). Trivial eval_loss ceiling plus
+  robustness_context that must not drop vs the run baseline. Uses the
+  packaged astrapretrain/data/cpt_smoke.jsonl corpus when --data is omitted
+  or set to cpt_smoke.jsonl.
+
+capability_suite: robustness_context
 
 target_metric:
   eval_loss: 10.0
+  robustness_pass_rate: 0.0
 
 metric_ceiling:
   eval_loss: 10.0

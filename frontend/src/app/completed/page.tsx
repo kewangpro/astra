@@ -36,7 +36,8 @@ const TASK_TABS: { id: string; label: string; types?: string[] }[] = [
 
 function isLowerBetterMetric(key: string): boolean {
   const k = key.toLowerCase();
-  return k.includes("loss") || k.includes("perplexity") || k.includes("error") || k === "cost";
+  return k.includes("loss") || k.includes("perplexity") || k.includes("error") || k === "cost"
+    || k === "brier" || k === "ece" || k === "nll";
 }
 
 function getTargetProgress(m: Mission): { targetKey: string; targetVal: number; progressPct: number; isPassed: boolean } | null {

@@ -27,6 +27,7 @@ from backend.schemas.model_registry import (
     TournamentResponse,
 )
 from backend.evaluator.benchmark import is_lm_tournament_env, run_tournament_match
+from backend.services.manifest_generator import metric_is_lower_better
 from backend.services.lora_infer import (
     LoraInferError,
     adapter_rel_from_path,
@@ -36,6 +37,16 @@ from backend.services.lora_infer import (
 
 logger = get_logger(__name__)
 router = APIRouter(prefix="/registry", tags=["registry"])
+
+
+def _registry_rank_value(rec: ModelRecord) -> float:
+    """Higher is better. Lower-is-better metrics are negated so the better row wins."""
+    if rec.best_metric_value is None:
+        return float("-inf")
+    value = float(rec.best_metric_value)
+    if metric_is_lower_better(rec.best_metric_name or ""):
+        return -value
+    return value
 
 
 def canonical_checkpoint_path(path: Optional[str]) -> Optional[str]:
@@ -145,7 +156,7 @@ async def _prune_duplicate_model_records(db: AsyncSession) -> None:
             group,
             key=lambda r: (
                 bool(r.is_champion),
-                float(r.best_metric_value) if r.best_metric_value is not None else float("-inf"),
+                _registry_rank_value(r),
                 str(r.created_at or ""),
             ),
         )

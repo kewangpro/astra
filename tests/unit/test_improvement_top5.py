@@ -59,6 +59,7 @@ def test_cpt_and_rpt_suites_registered():
     assert "cpt_perplexity" in ids
     assert "rpt_prefix" in ids
     assert "robustness_context" in ids
+    assert "decision_calib" in ids
 
     cpt = get_suite("cpt_perplexity")
     r = cpt.run({"eval_loss": 2.0, "primary": 2.0})

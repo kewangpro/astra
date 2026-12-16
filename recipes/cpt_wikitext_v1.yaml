@@ -15,8 +15,11 @@ dataset_rev: 1
 eval_suite: cpt_perplexity
 suite_rev: 1
 
+capability_suite: robustness_context
+
 target_metric:
   eval_loss: 2.5
+  robustness_pass_rate: 0.0
 
 metric_ceiling:
   eval_loss: 10.0

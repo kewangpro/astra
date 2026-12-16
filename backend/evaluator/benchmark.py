@@ -355,6 +355,7 @@ _PASS_RATE_METRICS = frozenset({
 _RPT_REWARD_METRICS = frozenset({"reward_rate", "rpt_reward_rate"})
 _HSTU_METRICS = frozenset({"hr_at_10", "hr@10"})
 _LOSS_METRICS = frozenset({"eval_loss", "loss", "dpo_loss", "train_loss"})
+_CALIB_METRICS = frozenset({"brier", "ece", "nll"})
 
 _METRIC_RANKED_DOMAINS = frozenset({
     "routing",
@@ -410,6 +411,10 @@ def lm_metric_to_score(
     if metric_value is not None and name in _LOSS_METRICS:
         el = float(metric_value)
         return round(max(0.0, 100.0 / (1.0 + el)), 2), "nlp_loss"
+    if metric_value is not None and name in _CALIB_METRICS:
+        # Lower Brier / ECE / NLL ranks higher. Do not treat Brier as a pass rate.
+        cal = float(metric_value)
+        return round(max(0.0, 100.0 / (1.0 + cal)), 2), "decision_calib"
     # Prefer pass_rate-shaped values in [0, 1] when name unknown but value set.
     if metric_value is not None and name and 0.0 <= float(metric_value) <= 1.0:
         return round(float(metric_value) * 100.0, 2), "routing_bare"

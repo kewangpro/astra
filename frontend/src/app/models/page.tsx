@@ -219,7 +219,7 @@ export default function ModelsPage() {
               {isAllSelected
                 ? "Select a specific environment or domain below to run a head-to-head tournament."
                 : isLmArena(selectedEnv)
-                ? "Rank adapters & models by registered suite metrics (pass_rate / reward_rate / eval_loss / hr_at_10)."
+                ? "Rank adapters & models by registered suite metrics (pass_rate / reward_rate / eval_loss / brier / hr_at_10)."
                 : "Simulate identical fixed environment seeds across candidate policies."}
             </p>
           </div>
@@ -284,7 +284,7 @@ export default function ModelsPage() {
               </p>
             ) : isLmArena(selectedEnv) ? (
               <p className="text-xs text-[#64748b] pt-1">
-                One suite score per model from the registry (pass_rate / reward_rate × 100 or 100/(1+eval_loss)).
+                One suite score per model from the registry (pass_rate / reward_rate × 100, 100/(1+eval_loss), or 100/(1+brier)).
               </p>
             ) : (
               <div className="flex items-center gap-2">

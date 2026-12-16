@@ -49,7 +49,11 @@ from backend.evaluator.manifest_evaluator import ManifestEvaluator
 from backend.loop.pivots import PivotEngine
 from backend.models.manifest import RequirementManifest
 from backend.agent.critic_agent import CriticAgent, MAX_REVISIONS as CRITIC_MAX_REVISIONS
-from backend.services.manifest_generator import generate_manifest, _LOWER_IS_BETTER
+from backend.services.manifest_generator import (
+    generate_manifest,
+    _LOWER_IS_BETTER,
+    metric_is_lower_better,
+)
 from astratune.stdout_contract import (
     MEAN_REWARD_RE as _MEAN_REWARD_RE,
     extract_mean_reward as _extract_mean_reward,
@@ -81,6 +85,10 @@ _PASS_RATE_RE = re.compile(
 _REWARD_RATE_RE = re.compile(
     r"(?im)^Reward rate:\s*([\d.]+)%\s*\((\d+)/(\d+)\)"
 )
+# RLCD readout calibration. Lower is better. Label suffix is ignored.
+_BRIER_RE = re.compile(r"(?im)^Brier:\s*([0-9]+(?:\.[0-9]+)?)")
+_ECE_RE = re.compile(r"(?im)^ECE:\s*([0-9]+(?:\.[0-9]+)?)")
+_NLL_RE = re.compile(r"(?im)^NLL:\s*([0-9]+(?:\.[0-9]+)?)")
 # Phase 6a train_embedding.py: "Triplet accuracy: 1.000 (17/17)"
 _TRIPLET_ACC_RE = re.compile(r"Triplet accuracy:\s*([\d.]+)\s*\((\d+)/(\d+)\)")
 # Phase 6b train_reranker.py: "Rerank accuracy: 0.941 (16/17)"
@@ -453,6 +461,71 @@ def filter_sandbox_log_lines(text: str) -> list[str]:
     return out
 
 
+_TEMPERATURE_RE = re.compile(r"(?im)^Temperature:\s*([0-9]+(?:\.[0-9]+)?)")
+
+
+def capability_survived(current: Optional[float], baseline: Optional[float]) -> bool:
+    """True when a capability score exists and did not drop vs the run baseline."""
+    if current is None or baseline is None:
+        return False
+    return float(current) + 1e-9 >= float(baseline)
+
+
+def parse_rlcd_calib_log(text: str) -> dict:
+    """Pick mission metrics from the post-T test block when present.
+
+    Mid-run ``best/`` stays uncalibrated test Brier. After ``Temperature:`` the
+    trainer reprints Pass rate / Brier / ECE / NLL on frozen test; those lines
+    are the mission gate.
+    """
+    raw_text = text or ""
+    temp_at = None
+    for match in _TEMPERATURE_RE.finditer(raw_text):
+        temp_at = match.end()
+    if temp_at is not None:
+        raw_text = raw_text[temp_at:]
+    blocks: list[dict] = []
+    current: dict = {}
+    pending_pass = None
+    post_t: list[dict] = []
+    for raw in raw_text.splitlines():
+        line = raw.strip()
+        pass_m = _PASS_RATE_RE.match(line)
+        if pass_m:
+            pending_pass = float(pass_m.group(1)) / 100.0
+            continue
+        brier_m = _BRIER_RE.match(line)
+        if brier_m:
+            if current.get("brier") is not None:
+                blocks.append(current)
+                if "post-T" in str(current.get("label") or ""):
+                    post_t.append(current)
+            if "stress " in line:
+                current = {}
+                continue
+            current = {"brier": float(brier_m.group(1)), "label": line}
+            if pending_pass is not None:
+                current["pass_rate"] = pending_pass
+            continue
+        if not current:
+            continue
+        ece_m = _ECE_RE.match(line)
+        if ece_m:
+            current["ece"] = float(ece_m.group(1))
+            continue
+        nll_m = _NLL_RE.match(line)
+        if nll_m:
+            current["nll"] = float(nll_m.group(1))
+    if current.get("brier") is not None:
+        blocks.append(current)
+        if "post-T" in str(current.get("label") or ""):
+            post_t.append(current)
+    chosen = post_t[-1] if post_t else (min(blocks, key=lambda row: float(row["brier"])) if blocks else None)
+    if not chosen:
+        return {}
+    return {k: float(v) for k, v in chosen.items() if k != "label"}
+
+
 def _threshold_met(name: str, thresh, current_metrics: dict, pivot_engine) -> bool:
     """True when current or (for the tracked metric) best already meets thresh.
 
@@ -604,7 +677,7 @@ class LoopStateMachine:
             )
             # Sync DB if persisted_best is better than DB value
             db_best = float(mission.best_metric_value) if mission.best_metric_value else None
-            _is_loss = bool(metric_name_for_history and ("loss" in metric_name_for_history.lower() or metric_name_for_history.lower() == "perplexity"))
+            _is_loss = bool(metric_name_for_history and metric_is_lower_better(metric_name_for_history))
             is_better = db_best is None or (persisted_best < db_best if _is_loss else persisted_best > db_best)
             if is_better:
                 await self._save_best_metric(mission_id, persisted_best)
@@ -1203,7 +1276,7 @@ class LoopStateMachine:
                 mean_reward_from_sandbox = sandbox_metrics.get("mean_reward")
                 if mean_reward_from_sandbox is not None:
                     current_metrics.setdefault("mean_reward", mean_reward_from_sandbox)
-                if plan.get("task_type") in ("sft", "cpt", "post-training"):
+                if plan.get("task_type") in ("sft", "cpt", "mlx_lora", "post-training"):
                     for sft_key in ("eval_loss", "perplexity", "train_loss", "pass_rate"):
                         if sft_key in sandbox_metrics:
                             current_metrics[sft_key] = sandbox_metrics[sft_key]
@@ -1332,6 +1405,13 @@ class LoopStateMachine:
                             goal_val = current_metrics.get("rerank_acc")
                             if goal_val is None:
                                 goal_val = self._rerank_acc_from_log(mission_id)
+                        elif _mission_task_type_for_eval == "mlx_lora":
+                            # Local LoRA uses the SFT runner. Goal is lowest Val loss.
+                            goal_val = current_metrics.get("eval_loss")
+                            if goal_val is None:
+                                goal_val = self._mlx_val_loss_from_log(mission_id)
+                            if goal_val is not None:
+                                current_metrics["eval_loss"] = goal_val
                         elif _mission_task_type_for_eval == "prompt":
                             # A prompt run IS the eval — the generated script
                             # writes a variant and execs bare_eval on it — so the
@@ -1358,6 +1438,8 @@ class LoopStateMachine:
                                     # Fast 1-iter smokes can exit between SSH tail polls —
                                     # fall back to the lowest Val loss logged in sandbox.log.
                                     goal_val = self._mlx_val_loss_from_log(mission_id)
+                                if goal_val is not None:
+                                    current_metrics["eval_loss"] = goal_val
                             elif _mission_task_type_for_eval == "rpt":
                                 # Held-out prefix accuracy from train_rpt.py.
                                 # bare_eval scores routing JSON; RPT's label is the corpus.
@@ -1366,12 +1448,18 @@ class LoopStateMachine:
                                     goal_val = getattr(self, "_live_reward_rate_best", {}).pop(
                                         mission_id, None,
                                     )
-                            elif _mission_task_type_for_eval == "rlcd" or (
+                            elif _mission_task_type_for_eval == "rlcd":
+                                # Mission gate is trainer Brier / ECE / NLL.
+                                # Pass rate stays a diagnostic print.
+                                calib = self._rlcd_calib_from_log(mission_id)
+                                for _ck, _cv in calib.items():
+                                    current_metrics[_ck] = _cv
+                                goal_val = calib.get(metric_name) if metric_name else calib.get("brier")
+                            elif (
                                 _mission_task_type_for_eval == "grpo"
                                 and plan.get("learner_id") == "mlx_grpo_generic"
                             ):
-                                # Readout argmax accuracy from rlcd_train.py, or
-                                # task-specific Pass rate from mlx_grpo_generic
+                                # Task-specific Pass rate from mlx_grpo_generic
                                 # (e.g. Query Understanding). Routing bare_eval
                                 # scores Conductor JSON plans, not these tasks.
                                 goal_val = getattr(self, "_live_pass_rate_best", {}).pop(mission_id, None)
@@ -1382,6 +1470,10 @@ class LoopStateMachine:
                                 active_t = plan.get("active_task_type", "sft")
                                 if active_t in ("sft", "cpt"):
                                     goal_val = current_metrics.get("eval_loss")
+                                    if goal_val is None:
+                                        goal_val = self._mlx_val_loss_from_log(mission_id)
+                                    if goal_val is not None:
+                                        current_metrics["eval_loss"] = goal_val
                                 else:
                                     goal_val = await asyncio.to_thread(
                                         self._run_bare_eval, mission_id, plan, current_iteration
@@ -1460,6 +1552,24 @@ class LoopStateMachine:
                             )
                         if goal_val is not None:
                             current_metrics[metric_name] = goal_val
+                    _cap_task = (
+                        plan.get("active_task_type", "sft")
+                        if mission.task_type == "post-training"
+                        else mission.task_type
+                    )
+                    _path_verify_eval = bool(
+                        (plan or {}).get("path_verify")
+                        or ((plan or {}).get("hyperparameters") or {}).get("path_verify")
+                    )
+                    if _cap_task in ("sft", "cpt", "mlx_lora") and not _path_verify_eval:
+                        await asyncio.to_thread(
+                            self._collect_capability_metrics,
+                            mission_id,
+                            plan,
+                            current_iteration,
+                            current_metrics,
+                            ensemble_routing=self._ensemble_routing_capability(plan),
+                        )
                     goal_val = current_metrics.get(metric_name)
                     _active_t_for_floor = plan.get("active_task_type") if plan.get("task_type") == "post-training" else plan.get("task_type")
                     if goal_val is not None and _active_t_for_floor in ("dpo", "grpo", "agrpo", "distill", "rft", "opd", "star"):
@@ -1615,15 +1725,25 @@ class LoopStateMachine:
                 # then showed iter1 at 51/54 and iter2 at 48/54. Keep the
                 # checkpoint that first set the best.
                 active_t = plan.get("active_task_type") if plan.get("task_type") == "post-training" else plan.get("task_type")
+                _chain_metric = next(iter(mission.target_metric), "") if mission.target_metric else ""
+                _chain_lower = metric_is_lower_better(_chain_metric)
+                _chain_improved = (
+                    _raw_goal_val is not None
+                    and (
+                        _prev_best_for_chain is None
+                        or (
+                            _raw_goal_val < _prev_best_for_chain
+                            if _chain_lower
+                            else _raw_goal_val > _prev_best_for_chain
+                        )
+                    )
+                )
                 if (
                     active_t in ("dpo", "grpo", "agrpo", "distill", "rft", "opd", "rlcd", "star")
                     and not _was_floored
                     and _raw_goal_val is not None
-                    and _raw_goal_val > 0.0
-                    and (
-                        _prev_best_for_chain is None
-                        or _raw_goal_val > _prev_best_for_chain
-                    )
+                    and (_chain_lower or _raw_goal_val > 0.0)
+                    and _chain_improved
                 ):
                     from backend.agent.code_generator import _resolve_hyperparams
                     _hp_for_chain = _resolve_hyperparams(plan.get("recipe") or active_t, plan.get("hyperparameters", {}))
@@ -1661,7 +1781,7 @@ class LoopStateMachine:
                         _last_checkpoint_path, mission_id,
                     )
                 elif (
-                    active_t in ("sft", "cpt")
+                    active_t in ("sft", "cpt", "mlx_lora")
                     and current_metrics.get("eval_loss") is not None
                     and (_prev_best is None or current_metrics["eval_loss"] <= _prev_best)
                 ):
@@ -1757,6 +1877,12 @@ class LoopStateMachine:
                             if not _threshold_met(tm_name, tm_thresh, current_metrics, pivot_engine):
                                 stage_target_met = False
                                 break
+                    if stage_target_met and plan.get("active_task_type", "sft") in ("sft", "cpt"):
+                        if not self._capability_gate_ok(
+                            mission_id, current_metrics,
+                            ensemble_routing=self._ensemble_routing_capability(plan),
+                        ):
+                            stage_target_met = False
 
                     if stage_target_met and manifest.is_complete():
                         if stage_index < len(stages) - 1:
@@ -1854,6 +1980,16 @@ class LoopStateMachine:
                             if not _threshold_met(tm_name, tm_thresh, current_metrics, pivot_engine):
                                 target_met = False
                                 break
+                    if (
+                        target_met
+                        and not _path_verify
+                        and mission.task_type in ("sft", "cpt", "mlx_lora")
+                    ):
+                        if not self._capability_gate_ok(
+                            mission_id, current_metrics,
+                            ensemble_routing=self._ensemble_routing_capability(plan),
+                        ):
+                            target_met = False
 
                     if manifest.is_complete() and target_met:
                         best = pivot_engine.best_metric_value()
@@ -2520,7 +2656,7 @@ class LoopStateMachine:
         """Return the best known metric from all available sources (min for loss, max for score)."""
         candidates = []
         metric_name = next(iter(mission.target_metric), None) if mission.target_metric else None
-        is_loss = bool(metric_name and ("loss" in metric_name.lower() or metric_name.lower() == "perplexity"))
+        is_loss = bool(metric_name and metric_is_lower_better(metric_name))
         # best_score.txt is written by the training callback and always stores mean_reward.
         # Only use it when the target metric IS mean_reward; otherwise it would corrupt
         # custom targets like lines_cleared with a negative reward value.
@@ -4392,6 +4528,7 @@ class LoopStateMachine:
     def _run_bare_eval(
         self, mission_id: str, plan: dict, current_iteration: int,
         adapter_override: Optional[str] = None,
+        no_adapter: bool = False,
     ) -> Optional[float]:
         """Post-training authoritative pass_rate check for finetune-remote
         missions,
@@ -4457,9 +4594,10 @@ class LoopStateMachine:
             adapter_rel = self._resolve_adapter_or_bare(finetune_dir, bare_rel)
         model_name = hp.get("base_model") or hp.get("model") or plan.get("model") or ""
         model_flag = f"--model {model_name} " if model_name else ""
+        adapter_flag = "--no-adapter" if no_adapter else f"--adapter {adapter_rel}"
         cmd = (
             f"cd {finetune_dir} && {python_bin} bare_eval.py "
-            f"{model_flag}--adapter {adapter_rel} --prompt-template {prompt_template}"
+            f"{model_flag}{adapter_flag} --prompt-template {prompt_template}"
         )
         try:
             result = subprocess.run(
@@ -4538,6 +4676,165 @@ class LoopStateMachine:
                     best = acc
         return best
 
+    def _rlcd_calib_from_log(self, mission_id: str) -> dict:
+        """Calibration metrics from the lowest-Brier RLCD eval block.
+
+        ``best/`` is the lowest-Brier checkpoint, so ECE / NLL / pass_rate come
+        from that same printed block rather than mixing independent extrema.
+        """
+        log_path = self._sandbox.get_log_path(mission_id) if self._sandbox else ""
+        if not log_path or not os.path.isfile(log_path):
+            log_path = os.path.join(settings.data_path, "missions", mission_id, "sandbox.log")
+        if not os.path.isfile(log_path):
+            return {}
+        text = open(log_path, "r", errors="replace").read()
+        return parse_rlcd_calib_log(text)
+
+    def _ensemble_routing_capability(self, plan: dict) -> bool:
+        """Ensemble SFT uses routing bare_eval; platform SFT/CPT use robustness."""
+        plan = plan or {}
+        recipe = str(plan.get("recipe") or "")
+        if plan.get("task_type") == "post-training" or plan.get("stages"):
+            stages = plan.get("stages") or []
+            idx = plan.get("stage_index", 0)
+            if isinstance(idx, int) and 0 <= idx < len(stages) and isinstance(stages[idx], dict):
+                recipe = str(stages[idx].get("recipe") or recipe)
+        return recipe.startswith("ensemble_")
+
+    def _collect_capability_metrics(
+        self,
+        mission_id: str,
+        plan: dict,
+        current_iteration: int,
+        current_metrics: dict,
+        *,
+        ensemble_routing: bool,
+    ) -> None:
+        """Run the capability slice and record the run baseline once."""
+        if not hasattr(self, "_capability_baseline"):
+            self._capability_baseline = {}
+        key = "pass_rate" if ensemble_routing else "robustness_pass_rate"
+        if mission_id not in self._capability_baseline:
+            self._capability_baseline[mission_id] = self._measure_capability(
+                mission_id, plan, current_iteration, ensemble_routing=ensemble_routing,
+                baseline=True,
+            )
+        current = self._measure_capability(
+            mission_id, plan, current_iteration, ensemble_routing=ensemble_routing,
+            baseline=False,
+        )
+        if current is not None:
+            current_metrics[key] = current
+        baseline = self._capability_baseline.get(mission_id)
+        if baseline is not None:
+            current_metrics[f"{key}_baseline"] = baseline
+
+    def _capability_gate_ok(self, mission_id: str, current_metrics: dict, *, ensemble_routing: bool) -> bool:
+        key = "pass_rate" if ensemble_routing else "robustness_pass_rate"
+        baseline = getattr(self, "_capability_baseline", {}).get(mission_id)
+        if baseline is None:
+            baseline = current_metrics.get(f"{key}_baseline")
+        return capability_survived(current_metrics.get(key), baseline)
+
+    def _measure_capability(
+        self,
+        mission_id: str,
+        plan: dict,
+        current_iteration: int,
+        *,
+        ensemble_routing: bool,
+        baseline: bool,
+    ) -> Optional[float]:
+        if ensemble_routing:
+            return self._measure_routing_capability(
+                mission_id, plan, current_iteration, baseline=baseline,
+            )
+        return self._measure_robustness_capability(
+            mission_id, plan, current_iteration, baseline=baseline,
+        )
+
+    def _measure_routing_capability(
+        self, mission_id: str, plan: dict, current_iteration: int, *, baseline: bool,
+    ) -> Optional[float]:
+        plan = dict(plan or {})
+        hp = dict(plan.get("hyperparameters") or {})
+        if not hp.get("prompt_template"):
+            hp["prompt_template"] = "backend/prompts/conductor_min.md"
+            plan["hyperparameters"] = hp
+        warm = None
+        if baseline:
+            warm = (
+                plan.get("warm_start_adapter")
+                or hp.get("adapter")
+                or hp.get("resume_adapter")
+            )
+        try:
+            return self._run_bare_eval(
+                mission_id,
+                plan,
+                current_iteration,
+                adapter_override=str(warm) if warm else None,
+                no_adapter=baseline and not warm,
+            )
+        except Exception as exc:
+            logger.warning("capability routing eval failed mission=%s: %s", mission_id, exc)
+            return None
+
+    def _measure_robustness_capability(
+        self, mission_id: str, plan: dict, current_iteration: int, *, baseline: bool,
+    ) -> Optional[float]:
+        try:
+            from astraeval.registry import get_suite
+            from backend.services.lora_infer import resolve_infer_config, run_lora_infer
+        except Exception as exc:
+            logger.warning("robustness suite import failed: %s", exc)
+            return None
+        suite = get_suite("robustness_context")
+        hp = dict((plan or {}).get("hyperparameters") or {})
+        adapter = None
+        if baseline:
+            adapter = (
+                (plan or {}).get("warm_start_adapter")
+                or hp.get("adapter")
+                or hp.get("resume_adapter")
+            )
+        else:
+            adapter = f"adapters/astra_{mission_id[:8]}_iter{current_iteration}/best"
+            finetune_dir = str(hp.get("finetune_dir") or "")
+            if finetune_dir:
+                adapter = self._resolve_adapter_or_bare(
+                    finetune_dir, adapter[: -len("/best")],
+                )
+        try:
+            cfg = resolve_infer_config(
+                checkpoint_path=adapter,
+                weights_path=None,
+                extra_metadata={"adapter_rel": adapter or ""},
+                mission_plan=plan,
+                mission_last_checkpoint=adapter,
+                allow_bare=not adapter,
+            )
+        except Exception as exc:
+            logger.warning("robustness infer config failed mission=%s: %s", mission_id, exc)
+            return None
+
+        def _infer(prompt: str) -> str:
+            result = run_lora_infer(
+                model_id=mission_id,
+                prompt=prompt,
+                cfg=cfg,
+                max_tokens=64,
+                temperature=0.0,
+            )
+            return str(getattr(result, "completion", "") or "")
+
+        try:
+            scored = suite.run(None, infer_fn=_infer)
+        except Exception as exc:
+            logger.warning("robustness suite failed mission=%s: %s", mission_id, exc)
+            return None
+        return float(scored.primary)
+
     def _mlx_val_loss_from_log(self, mission_id: str) -> Optional[float]:
         """Lowest ``Iter N: Val loss X.XXX`` scraped from sandbox.log (sft/cpt fallback)."""
         log_path = self._sandbox.get_log_path(mission_id) if self._sandbox else ""
@@ -4590,6 +4887,7 @@ class LoopStateMachine:
         "suite_id",
         "suite_rev",
         "eval_suite",
+        "capability_suite",
         "last_fail_slice",
         "last_fail_slice_case_ids",
         "fail_slice_focus",
@@ -4886,7 +5184,7 @@ class LoopStateMachine:
                     event = _json.loads(line)
                     if (event.get("type") == "metric" or "name" in event) and "name" in event and "value" in event:
                         name, val = event["name"], event["value"]
-                        if name in ("eval_loss", "train_loss", "loss"):
+                        if name in _LOWER_IS_BETTER or metric_is_lower_better(name):
                             if name not in metrics or val < metrics[name]:
                                 metrics[name] = val
                         else:
@@ -5084,6 +5382,28 @@ class LoopStateMachine:
                     mission_id, "ndcg_at_10", float(match.group(1)),
                     step=1, iteration=current_iteration,
                 )
+        elif active_t == "rlcd":
+            # Goal series is trainer Brier. Pass rate stays a diagnostic emit above.
+            for match in _BRIER_RE.finditer(new_output):
+                await emit_metric(
+                    mission_id, "brier", float(match.group(1)),
+                    step=pass_rate_step, iteration=current_iteration,
+                )
+            for match in _ECE_RE.finditer(new_output):
+                await emit_metric(
+                    mission_id, "ece", float(match.group(1)),
+                    step=pass_rate_step, iteration=current_iteration,
+                )
+            for match in _NLL_RE.finditer(new_output):
+                await emit_metric(
+                    mission_id, "nll", float(match.group(1)),
+                    step=pass_rate_step, iteration=current_iteration,
+                )
+            loss_re = _GRPO_LOSS_RE
+            for match in loss_re.finditer(new_output):
+                step_num = int(match.group(1))
+                loss_val = float(match.group(2))
+                await emit_metric(mission_id, "loss", loss_val, step=step_num, iteration=current_iteration)
         elif active_t == "rpt":
             for match in _REWARD_RATE_RE.finditer(new_output):
                 rate = float(match.group(1)) / 100.0

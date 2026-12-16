@@ -72,10 +72,9 @@ class PivotEngine:
         self.target_metric = target_metric
         self._metric_name = next(iter(target_metric), "")
         self._target_value = target_metric.get(self._metric_name, 0)
-        self._is_loss = bool(
-            self._metric_name
-            and ("loss" in self._metric_name.lower() or self._metric_name.lower() == "perplexity")
-        )
+        from backend.services.manifest_generator import metric_is_lower_better
+
+        self._is_loss = bool(self._metric_name and metric_is_lower_better(self._metric_name))
         self._history: list[dict] = []   # [{iteration, metric_name, value}]
         self._pivot_count: int = 0       # consecutive pivots without breakthrough
         self._best_at_last_pivot: Optional[float] = None

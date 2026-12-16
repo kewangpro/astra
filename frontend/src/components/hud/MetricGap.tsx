@@ -158,7 +158,8 @@ function ArcGauge({ pct, achieved }: { pct: number; achieved: boolean }) {
 
 function isLowerBetterMetric(name: string): boolean {
   const n = name.toLowerCase();
-  return n.includes("loss") || n.includes("perplexity") || n.includes("error") || n === "cost";
+  return n.includes("loss") || n.includes("perplexity") || n.includes("error") || n === "cost"
+    || n === "brier" || n === "ece" || n === "nll";
 }
 
 function isPercentageMetric(name: string, targetVal: number): boolean {

@@ -46,7 +46,13 @@ _CHECKPOINT_PATTERNS: dict = {
 }
 
 # For metrics where lower is better, flip the operator
-_LOWER_IS_BETTER = {"eval_loss", "loss", "perplexity"}
+_LOWER_IS_BETTER = {"eval_loss", "loss", "perplexity", "brier", "ece", "nll"}
+
+
+def metric_is_lower_better(name: str) -> bool:
+    """True for loss-like metrics, including RLCD Brier / ECE / NLL."""
+    n = (name or "").strip().lower()
+    return n in _LOWER_IS_BETTER or "loss" in n or n == "perplexity"
 
 
 def generate_manifest(

@@ -174,7 +174,7 @@ def build_cpt_lora_args(args: Any, data_dir: str, batch_size: int) -> argparse.N
         learning_rate=float(args.learning_rate),
         steps_per_report=int(getattr(args, "steps_per_report", 1)),
         steps_per_eval=int(args.steps_per_eval),
-        save_every=int(getattr(args, "save_every", args.iters)),
+        save_every=int(getattr(args, "steps_per_eval", getattr(args, "save_every", args.iters))),
         max_seq_length=int(getattr(args, "max_seq_length", 1024)),
         num_layers=int(args.num_layers),
         grad_checkpoint=bool(getattr(args, "grad_checkpoint", False)),

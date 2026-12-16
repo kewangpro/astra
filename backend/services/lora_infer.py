@@ -184,6 +184,7 @@ def resolve_infer_config(
     mission_plan: Optional[Mapping[str, Any]],
     mission_last_checkpoint: Optional[str],
     domain: str = "",
+    allow_bare: bool = False,
 ) -> InferConfig:
     meta = dict(extra_metadata or {})
     plan = dict(mission_plan or {})
@@ -223,13 +224,18 @@ def resolve_infer_config(
     if wrap_routing and not prompt_template:
         prompt_template = DEFAULT_PROMPT_TEMPLATE
 
-    adapter_rel = resolve_adapter_rel(
-        checkpoint_path=checkpoint_path,
-        weights_path=weights_path,
-        extra_metadata=meta,
-        mission_last_checkpoint=mission_last_checkpoint,
-    )
-    adapter_rel = resolve_adapter_or_bare(finetune_dir, adapter_rel)
+    try:
+        adapter_rel = resolve_adapter_rel(
+            checkpoint_path=checkpoint_path,
+            weights_path=weights_path,
+            extra_metadata=meta,
+            mission_last_checkpoint=mission_last_checkpoint,
+        )
+        adapter_rel = resolve_adapter_or_bare(finetune_dir, adapter_rel)
+    except LoraInferError:
+        if not allow_bare:
+            raise
+        adapter_rel = ""
 
     return InferConfig(
         finetune_dir=finetune_dir,
@@ -275,15 +281,19 @@ def build_generate_cmd(
         "generate_once.py",
         "--model",
         shlex.quote(cfg.base_model),
-        "--adapter",
-        shlex.quote(cfg.adapter_rel),
+    ]
+    if cfg.adapter_rel:
+        parts.extend(["--adapter", shlex.quote(cfg.adapter_rel)])
+    else:
+        parts.append("--no-adapter")
+    parts.extend([
         "--max-tokens",
         str(int(max_tokens)),
         "--temperature",
         str(float(temperature)),
         "--prompt",
         shlex.quote(prompt),
-    ]
+    ])
     if cfg.prompt_template and cfg.wrap_routing:
         parts.extend(["--prompt-template", shlex.quote(cfg.prompt_template)])
     return " ".join(parts)

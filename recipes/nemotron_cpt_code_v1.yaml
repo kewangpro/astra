@@ -6,15 +6,19 @@ learner_id: mlx_cpt
 domain: nlp
 description: >
   Bounded Nemotron-Pretraining-Code slice for CPT (dataset_id=nemotron_pretraining_code@1).
-  Mini-safe max_docs. Goal is held-out eval_loss (suite_id=cpt_perplexity).
+  Mini-safe max_docs. Goal is held-out eval_loss (suite_id=cpt_perplexity)
+  plus robustness_context that must not drop vs the run baseline.
 
 eval_suite: cpt_perplexity
 suite_rev: 1
 dataset_id: nemotron_pretraining_code
 dataset_rev: 1
 
+capability_suite: robustness_context
+
 target_metric:
   eval_loss: 20.0
+  robustness_pass_rate: 0.0
 
 metric_ceiling:
   eval_loss: 20.0

@@ -9,8 +9,13 @@ description: >
   fine-tune quantized models locally. Dataset must be prompt/completion JSONL.
   Designed for Gemma/Llama class models in 4-bit via mlx-community.
 
+eval_suite: robustness_context
+suite_rev: 1
+capability_suite: robustness_context
+
 target_metric:
   eval_loss: 1.5
+  robustness_pass_rate: 0.0
 metric_ceiling:
   eval_loss: 1.5
 

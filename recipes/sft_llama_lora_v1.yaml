@@ -24,6 +24,11 @@ hyperparameters:
   max_seq_length: 4096
   preserve_reasoning: true
 
+eval_suite: robustness_context
+suite_rev: 1
+capability_suite: robustness_context
+
 target_metric:
   eval_loss: 1.2
+  robustness_pass_rate: 0.0
 

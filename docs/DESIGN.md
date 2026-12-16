@@ -11,7 +11,7 @@ Phase-level incidents and code contracts live in [IMPLEMENT.md](IMPLEMENT.md).
 
 ASTRA is a modular system: a **Lead Agent** plans, a **LoopStateMachine** runs as **Orchestrator**, **CodeGenerator** writes sandbox scripts that call platform packages (AstraGym / AstraRL / AstraTune / AstraPreTrain / …), and a **Next.js HUD** observes. Missions train; models play.
 
-**Interactive / gym-coupled RL** uses **AstraGym** (`gym_id` worlds) and **AstraRL** (`learner_id` learners) under that Orchestrator (§ 2.4–2.5). That includes off-policy SB3 (DQN/SAC/TD3 replay). **Offline / dataset LM post-training** (SFT, DPO, distill, RFT, STAR, RLCD) uses the sibling **AstraTune** package. **Continued pre-training** uses **AstraPreTrain**: CPT (`mlx_cpt`, offline full-sequence CE on raw `{"text"}`, goal `eval_loss`) and RPT (`mlx_rpt`, online prefix GRPO, goal `reward_rate`). **AstraData** + **AstraEval** close the complete flywheel (fuel → train → truth → FailSlice → fuel).
+**Interactive / gym-coupled RL** uses **AstraGym** (`gym_id` worlds) and **AstraRL** (`learner_id` learners) under that Orchestrator (§ 2.4–2.5). That includes off-policy SB3 (DQN/SAC/TD3 replay). **Offline / dataset LM post-training** (SFT, DPO, distill, RFT, STAR, RLCD) uses the sibling **AstraTune** package. **Continued pre-training** uses **AstraPreTrain**: CPT (`mlx_cpt`, offline full-sequence CE on raw `{"text"}`, goal `eval_loss` plus `robustness_context`) and RPT (`mlx_rpt`, online prefix GRPO, goal `reward_rate`). **AstraData** + **AstraEval** close the complete flywheel (fuel → train → truth → FailSlice → fuel).
 
 ```mermaid
 flowchart LR
@@ -135,10 +135,10 @@ flowchart LR
 |---|---|
 | **AstraData** | Fuel + FailSlice bank (`dataset_id@rev`) + multi-turn traj / live G-RFT harvest (`trajectories.py`, `grft.py`, `nemotron.py`) |
 | **Train** | AstraGym × AstraRL, AstraTune, AstraPreTrain (CPT offline CE, RPT online prefix GRPO), or Neither (`hstu` / `embed` / …) |
-| **AstraEval** | Truth: `suite.run(ckpt) → {primary, case_ids}`, ceilings, `tournament_seed`; HSTU / routing / Gym (`GymSuite`) / `cpt_perplexity` / `rpt_prefix` / `robustness_context` |
+| **AstraEval** | Truth: `suite.run(ckpt) → {primary, case_ids}`, ceilings, `tournament_seed`; HSTU / routing / Gym (`GymSuite`) / `cpt_perplexity` / `rpt_prefix` / `decision_calib` / `robustness_context` |
 | **Orchestrator** | Stamps `dataset_*` / `suite_*`, suite gate, FailSlice → optional `focus_cases`; writes local `experiment_manifest.json` post-eval |
 
-**Bind axes (mission create):** `task_type` · `gym_id`×`learner_id` · `use_case` · `dataset_id@rev` · `suite_id@rev`. Orchestrator stamps Data/Eval from the recipe. Shipped proving verticals: HSTU (`HstuHr10Suite`), Ensemble routing (`RoutingBareEvalSuite` + FailSlice → `focus_cases`), Environment RL Gym suites (`GymSuite`: `snake`, `tetris`, `game2048`, `rubiks_cube`, MinAtar / Pac-Man / `agent_gym`), CPT/RPT (`cpt_perplexity` / `rpt_prefix`), and distill robustness (`robustness_context`).
+**Bind axes (mission create):** `task_type` · `gym_id`×`learner_id` · `use_case` · `dataset_id@rev` · `suite_id@rev`. Orchestrator stamps Data/Eval from the recipe. Shipped proving verticals: HSTU (`HstuHr10Suite`), Ensemble routing (`RoutingBareEvalSuite` + FailSlice → `focus_cases`), Environment RL Gym suites (`GymSuite`: `snake`, `tetris`, `game2048`, `rubiks_cube`, MinAtar / Pac-Man / `agent_gym`), CPT/RPT (`cpt_perplexity` / `rpt_prefix`), RLCD (`decision_calib`), and robustness (`robustness_context` for SFT / CPT / `mlx_lora` capability, and for OPD / distill / STaR).
 
 Platform packages, product plugins, and recipe packs are § 2.5 — not part of the flywheel loop itself.
 
@@ -209,10 +209,10 @@ A task is the objective. An algorithm is the update rule under that task. `task_
 | Environment RL | PPO, DQN, A2C, SAC, TD3 (`rl`); some envs also use a custom `trainer_type` (`actor_critic`, `lookahead_*`, `autodidactic_value`) that replaces the SB3 loop |
 | Reinforcement fine-tuning | GRPO (`grpo`), DPO (`dpo`) |
 | Agentic RL | Agent GRPO (`agrpo`) |
-| Supervised fine-tuning | SFT (`sft`, `mlx_lora`), distillation (`distill`), rejection sampling (`rft`), STaR (`star`) |
-| Continued pre-training | CPT (`cpt` → AstraPreTrain `mlx_cpt`, held-out `eval_loss`), RPT (`rpt` → AstraPreTrain `mlx_rpt`, held-out `reward_rate`) |
+| Supervised fine-tuning | SFT (`sft`, `mlx_lora`; `best/` lowest Val loss; complete on `eval_loss` and capability that holds vs baseline), distillation (`distill`), rejection sampling (`rft`), STaR (`star`) |
+| Continued pre-training | CPT (`cpt` → AstraPreTrain `mlx_cpt`, held-out `eval_loss` plus `robustness_context`), RPT (`rpt` → AstraPreTrain `mlx_rpt`, held-out `reward_rate`) |
 | On-policy distillation | OPD (`opd`) |
-| Calibrated decision | RLCD (`rlcd`) |
+| Calibrated decision | RLCD (`rlcd`, mission gate `brier` + `ece` + `nll`; `pass_rate` is diagnostic) |
 | Prompt edit | rule append (`prompt`) |
 | Classical ML | random forest (`ml`) |
 | Retrieval | embedding (`embed`), reranker (`rerank`) |
@@ -225,8 +225,8 @@ A task is the objective. An algorithm is the update rule under that task. `task_
 | **Online** | Env: PPO, A2C; LM: GRPO, Agent GRPO (`agrpo`); OPD (student rollouts); RPT (prefix rollouts) | AstraRL for gym-coupled workers; AstraPreTrain for RPT (reuses AstraRL `collect_group` + `grpo_math`) | On-policy samples from the live policy each step |
 | **Offline** | Env: DQN/SAC/TD3 (replay) | AstraRL | Replay buffer, but still `astragym` × `sb3_*` |
 | **Offline** | Env: `autodidactic_value` (Rubik's Cube value net) | In-tree `trainer_type`, not AstraRL | Regression on backward scrambles the simulator generates; no policy rollouts. Solved by beam search at eval and play. |
-| **Offline** | LM: DPO, SFT, distill, RFT survivors, STaR JSONL, RLCD `--cases` | AstraTune | Fixed preference pairs / labeled JSONL; no AstraGym |
-| **Offline** | LM: CPT (`cpt`) on raw `{"text"}` | AstraPreTrain | Full-sequence CE (`mask_prompt` false). Goal is `eval_loss` (`suite_id=cpt_perplexity`). Recipes: `cpt_smoke_v1`, `cpt_wikitext_v1`, `nemotron_cpt_code_v1`. |
+| **Offline** | LM: DPO, SFT, distill, RFT survivors, STaR JSONL, RLCD `--cases` | AstraTune | Fixed preference pairs / labeled JSONL; no AstraGym. SFT `best/` is lowest Val loss. DPO `best/` follows held-out pass rate when a golden holdout exists. RLCD `best/` is lowest frozen-test Brier. |
+| **Offline** | LM: CPT (`cpt`) on raw `{"text"}` | AstraPreTrain | Full-sequence CE (`mask_prompt` false). Goal is `eval_loss` (`suite_id=cpt_perplexity`) and `robustness_pass_rate` that does not drop vs the run baseline. Recipes: `cpt_smoke_v1`, `cpt_wikitext_v1`, `nemotron_cpt_code_v1`. |
 | **Mixed** | DPO can *harvest* pairs online then optimize offline; RFT samples then SFT | AstraTune | Collection ≠ the loss; workers stay dataset-family |
 
 AstraPreTrain owns continued pre-training. CPT (`cpt` / `mlx_cpt`) is offline full-sequence cross-entropy on raw `{"text"}` rows (`mask_prompt` false) with optional overlapping sequence chunking/packing (`--pack-sequences`), selecting the lowest held-out `Val loss` (`Iter N: Val loss`) snapshot for `best/`. RPT (`rpt` / `mlx_rpt`) is online GRPO on token-boundary corpus prefixes (arXiv:2506.08007): documents are encoded with `add_special_tokens=False` and sliced at token boundaries — optionally filtered by proxy top-$K$ Shannon entropy (`astrapretrain/entropy_filter.py`) so rollouts focus on high-uncertainty tokens — then scored with a byte-exact token-boundary prefix reward (`<think>...</think>` + `<prediction>...</prediction>`, preserving BPE leading spaces). Mixed groups update LoRA via `nn.value_and_grad`, per-completion gradient accumulation, `clip_grad_norm`, within-group GRPO advantages (`baseline_mode="group_mean"`), and DAPO clip-higher via `astrarl.mlx_grpo_step.collect_group` and `grpo_loss_single`; step-0 baseline eval seeds `best/` so regressions never overwrite it. The RPT goal metric is held-out reward rate (`Reward rate: p% (n/total)`), parsed by `_REWARD_RATE_RE`, and ranked in LM tournaments under `suite_id="rpt_prefix"`. Pivot safelists expose `learning_rate`/`iters` for CPT and `temp`/`num_generations`/`dynamic_sample_retries` for RPT. Routing GRPO stays `mlx_grpo_routing`. Platform recipes: `recipes/cpt_smoke_v1.yaml`, `recipes/cpt_wikitext_v1.yaml`, `recipes/rpt_smoke_v1.yaml`, and `recipes/rpt_reasoning_v1.yaml`.
@@ -236,7 +236,7 @@ flowchart LR
   Data["AstraData dataset_id@rev (rpt_gsm8k / cpt_wikitext / nemotron_* / local)"]
   CPT["CPT (mlx_cpt): optional pack + full-seq CE"]
   CPTBest["CPT best/ (lowest Val loss)"]
-  CPTSuite["AstraEval cpt_perplexity"]
+  CPTSuite["held-out eval_loss + robustness_context"]
   Filter["Token-boundary slice + optional top-K entropy filter"]
   RPT["RPT (mlx_rpt): think/predict + prefix reward + GRPO + think_len"]
   RPTBest["RPT best/ (regression-safe reward_rate)"]
@@ -269,23 +269,29 @@ flowchart LR
   Backward --> Manifest
 ```
 
-**Decision foundation approach** (Astra recipes dispatch only): public HF cases and/or product exporters → `decision_cases` JSONL → foundation LoRA → optional continue → specialize/focus → live RLCD readout. Product recipes may also one-shot from-scratch or routing-only RLCD. Promote rules live in the product’s decision data docs.
+**Decision foundation approach** (Astra recipes dispatch only): public HF cases and/or product exporters → `decision_cases` JSONL → foundation LoRA → optional continue → specialize/focus → live RLCD readout. Product recipes may also one-shot from-scratch or routing-only RLCD. Recipes stamp `eval_suite: decision_calib` so create-time ceilings come from that suite (`brier` primary). Mission complete reads the post-temperature frozen-test block and requires every declared key: `brier`, `ece`, and `nll`. Readout `pass_rate` is diagnostic. Temperature is fit by NLL on the cal split only. Eval-only stress slices (permutation, clone, sink) are diagnostics, not the mission gate. Product `:8082` swap stays Choice A/B + hermetic 190/190. Live `DECISION_MIN_MARGIN` is unchanged.
 
 ```mermaid
 flowchart LR
   PublicHF[Public_datasets_BoolQ_ARC_Likert]
   Exporters[Product_export_ensemble_decisions]
   Cases[decision_cases_jsonl]
+  Split["Frozen train / cal / test"]
   Foundation[Foundation_LoRA]
   Continue[Foundation_Continue_LoRA]
   Specialize[Specialize_or_Focus_LoRA]
+  Temp["Fit T on cal"]
+  Gate["decision_calib post-T test brier + ece + nll"]
+  Stress["Stress slices diagnostic"]
   Live[live_rlcd_readout]
   PublicHF --> Cases
   Exporters --> Cases
-  Cases --> Foundation --> Continue --> Specialize --> Live
+  Cases --> Split --> Foundation --> Continue --> Specialize --> Temp --> Gate
+  Gate --> Stress
+  Gate --> Live
 ```
 
-The remote wrapper passes `--cases` when the recipe sets `cases`, omits `--routing-only` when `routing_only: false`, and passes `--eval-max-cases` when `eval_max_cases` > 0. Dispatch Mini RLCD **only** through Astra missions (`POST /recipes/{name}/dispatch`) — never bare product train scripts outside a mission. Empty-rationale pivots on `temp`/`num_generations` are no-ops. HSTU (`hstu`) trains a from-scratch PyTorch Hierarchical Sequential Transduction Unit on MovieLens-1M next-item prediction (same loop shape as a small LSTM recommender); local like `embed`/`rerank`, not Mini MLX, and scores Hit Rate@10.
+The remote wrapper passes `--cases` when the recipe sets `cases`, omits `--routing-only` when `routing_only: false`, and passes `--eval-max-cases` when `eval_max_cases` > 0. RLCD splits are frozen by `source` + `primitive` with a constant seed: train / cal / test ids are disjoint, focus ids stay in cal/test, and a positive `eval_max_cases` is a stratified cap on **test**, not a first-N prefix. `split_manifest.json` is written beside the adapter. Dispatch Mini RLCD **only** through Astra missions (`POST /recipes/{name}/dispatch`) — never bare product train scripts outside a mission. Empty-rationale pivots on `temp`/`num_generations` are no-ops. HSTU (`hstu`) trains a from-scratch PyTorch Hierarchical Sequential Transduction Unit on MovieLens-1M next-item prediction (same loop shape as a small LSTM recommender); local like `embed`/`rerank`, not Mini MLX, and scores Hit Rate@10.
 **Environments.** Arcade envs are 10×10 NumPy Gym wrappers. Seaquest, Asterix, and Grid Pac-Man follow their source rules closely enough that play and checkpoints stay honest (oxygen/surface, spawn/ramp, leftover ghosts chase, mouth faces movement). Env classes load lazily so importing the package does not load every game.
 
 **Code generation.** The coder writes `train.py`. Mechanical post-patches exist because a 7B coder will omit imports, `register()`, or env construction, and a healer that treats every `NameError` as a missing import can swap in the wrong env. SFT falls back to a canonical runner when the AST is bad. Gym-coupled SB3 scripts use `astragym.make(gym_id)` + `astrarl.make(learner_id, …)` (no bare `gym.make`); legacy `gym.make` is rewritten to AstraGym.
@@ -318,7 +324,7 @@ flowchart LR
     Paths["finetune_dir / python_bin / astra_pkg_root"]
     Tail["_tail_remote_metrics"]
     Mirror["filter + emit_log"]
-    Metrics["metric extractors (pass_rate / mean_reward / loss) + emit_metric"]
+    Metrics["metric extractors (pass_rate / brier / ece / nll / mean_reward / loss) + emit_metric"]
     Life["orchestrator emit_status"]
     Gate{"path_verify?"}
     JSONL[telemetry.jsonl]
@@ -359,13 +365,16 @@ flowchart TD
   Crit[criterion in experiment_manifest]
   PV{path_verify?}
   DonePV[completed Path verify N/N]
-  Met{metric_threshold met?}
+  Met{all target_metric keys met?}
+  Cap{SFT CPT or mlx_lora capability held vs baseline?}
   DoneProm[completed Goal achieved]
   Train --> Art --> Crit --> PV
   PV -->|yes| DonePV
   PV -->|no| Met
-  Met -->|yes| DoneProm
   Met -->|no| Loop[Pivot / next iteration]
+  Met -->|yes| Cap
+  Cap -->|held, or task is not SFT/CPT/mlx_lora| DoneProm
+  Cap -->|missing or worse| Loop
 ```
 
 | Knob | Typical Mini value | Role |
@@ -377,6 +386,10 @@ flowchart TD
 | `ASTRA_USE_CASE` | env (optional) | Last-resort bare-CLI fallback when `--use-case` was omitted; **not** the mission product binding. |
 
 Resolution for `astra_pkg_root`: recipe HP `astra_pkg_root` → env `ASTRA_PKG_ROOT` (`settings.pkg_root`) → `/Users/kewang/astra-pkg`. Facade call is `astratune.make` / `astrarl.make` / `astrapretrain.make(..., use_execv=True).learn()` — the wrapper process image is replaced by `python -m astrarl.cli` / `astratune.cli` / `astrapretrain.cli` (same pid), which loads the product plugin via plan-baked `--use-case` (or `ASTRA_USE_CASE` only if unset). CPT and RPT with an empty use-case use the platform parser; corpus paths resolve strictly — `--dataset-id` / `astradata:<id>@<rev>` freezes via `astradata/pretrain_corpus.py` (`rpt_gsm8k@1`, `cpt_wikitext@1`, or `pretrain_local`), only empty/`*_smoke.jsonl` uses the packaged smoke corpus (`cpt_smoke.jsonl` / `rpt_smoke.jsonl`), and missing custom paths raise `FileNotFoundError`. Batch size is clamped to the split. Loss-like metrics are lower-is-better.
+
+**SFT / CPT promote.** `best/` is the lowest Val-loss snapshot. Mission complete requires `eval_loss` and a capability score that did not drop vs the run baseline. Platform SFT / CPT / `mlx_lora` run AstraEval `robustness_context`. Ensemble SFT and post-training stage 1 run routing `bare_eval`.
+
+**DPO `best/`.** When a golden holdout exists, `best/` follows held-out pass rate. `Pass rate:` remains the full routing-pool line. Mission complete is still product `bare_eval`.
 
 **Chaining.** SFT → DPO (and similar) can be two missions or one multi-stage `post-training` mission. Cross-stage / cross-mission warm-start uses the metric-beat `last_checkpoint_path` tip. Within a stage, interrupted runs warm-start directly from the plan resume cursor's exact numbered `resume_checkpoint_file` (without mutating `best/`), not by rewinding to a stale baseline or the previous stage’s tip. Trainers read LoRA shape from the adapter config rather than trusting the planner.
 
@@ -390,7 +403,7 @@ Where training runs.
 
 ### 2.8. Evaluator and introspection
 
-**AstraEval** owns authoritative mission gates when `suite_id@rev` is stamped: `suite.run(ckpt) → {primary, case_ids}`, suite ceilings at create, FailSlice emit into AstraData, and **Gym** tournament seeds (`2000 + ep`). Registered suites include HSTU, routing bare, per-env Gym, `cpt_perplexity` (held-out CE / perplexity), `rpt_prefix` (prefix reward rate beyond stdout regex), and `robustness_context` (difficulty + misleading-context slice for OPD/distill/STaR). Platform Gym / CPT / RPT recipes stamp `eval_suite` / `suite_rev: 1`; `_run_goal_metric_eval` remains the unstamped / suite-miss fallback. SpecialistEvaluator only discovers checkpoints (`verdict` `astraeval` / `no_suite` / `no_checkpoint`). Shared `load_player` feeds suite eval, tournament, and play. On `/models/{id}`, Gym policies play from that checkpoint's `train_config` env (same table the Gym tournament uses; final curriculum `scramble_moves` / grid size are written into that file). Gym arenas stamp the env's registered suite_id (e.g. `rubiks_cube`), not the placeholder `rl_tournament`. Routing / NLP LoRA cards use a Mini-backed prompt playground (`POST /registry/models/{id}/infer`); their Head-to-Head arena ranks registered suite metrics (`pass_rate` / `eval_loss` / `reward_rate` → `routing_bare` / `nlp_loss` / `rpt_prefix`), not live rollouts. Search-based checkpoints (`trainer_type.txt` = `autodidactic_value`) have no policy, so they play by beam search over `value_net.pt` and score solved or not in the tournament. **Saliency** and a **policy auditor** (action distribution, entropy) explain Gym play pages.
+**AstraEval** owns authoritative mission gates when `suite_id@rev` is stamped: `suite.run(ckpt) → {primary, case_ids}`, suite ceilings at create, FailSlice emit into AstraData, and **Gym** tournament seeds (`2000 + ep`). Registered suites include HSTU, routing bare, per-env Gym, `cpt_perplexity` (held-out CE / perplexity), `rpt_prefix` (prefix reward rate beyond stdout regex), `decision_calib` (RLCD trainer Brier / ECE / NLL, plus stress diagnostics), and `robustness_context` (difficulty + misleading-context slice; SFT / CPT / `mlx_lora` completion requires it not to drop vs the run baseline). Platform Gym / CPT / RPT / RLCD recipes stamp `eval_suite` / `suite_rev: 1`. CPT and RLCD mission scores are read from trainer stdout (`Iter N: Val loss`, and the post-T test Brier / ECE / NLL block). Gym, HSTU, and stamped routing suites call `suite.run`. `_run_goal_metric_eval` remains the unstamped / suite-miss fallback. SpecialistEvaluator only discovers checkpoints (`verdict` `astraeval` / `no_suite` / `no_checkpoint`). Shared `load_player` feeds suite eval, tournament, and play. On `/models/{id}`, Gym policies play from that checkpoint's `train_config` env (same table the Gym tournament uses; final curriculum `scramble_moves` / grid size are written into that file). Gym arenas stamp the env's registered suite_id (e.g. `rubiks_cube`), not the placeholder `rl_tournament`. Routing / NLP LoRA cards use a Mini-backed prompt playground (`POST /registry/models/{id}/infer`); their Head-to-Head arena ranks registered suite metrics (`pass_rate` / `eval_loss` / `reward_rate` / `brier` → `routing_bare` / `nlp_loss` / `rpt_prefix` / `decision_calib`), not live rollouts. Lower Brier ranks higher. Search-based checkpoints (`trainer_type.txt` = `autodidactic_value`) have no policy, so they play by beam search over `value_net.pt` and score solved or not in the tournament. **Saliency** and a **policy auditor** (action distribution, entropy) explain Gym play pages.
 
 **Registry names.** Disk auto-sync (`_auto_sync_disk_checkpoints` and the tournament fallback) labels Gym rows `{Algo} {EnvId} ({mission8})`. `_algo_label_for_checkpoint` prefers `best_model_algo.txt`, else `canonicalize_algorithm` on `train_config.algorithm` (`SB3 PPO` → `PPO`, `custom_actor_critic` / `Actor-Critic` → `ActorCritic`). Completed non-RL missions with checkpoints (`last_checkpoint_path` or local `best.pt`/`model.safetensors`/`model.joblib`/`conductor_variant.md`) auto-sync via `_auto_sync_completed_missions` as `{recipe} ({mission8})` (deduped against existing `astra-…` rows by mission ID, 8-char adapter prefix, and path, and honoring `.registry_deleted` markers).
 
@@ -421,7 +434,7 @@ Both entry points share one pipeline: **`POST /missions`** (Command Center goal 
 | **`dataset_id@rev`** | Recipe → plan stamp (AstraData) | Versioned fuel; create/preflight bind paths (e.g. HSTU ML-1M). |
 | **`suite_id@rev`** | Recipe `eval_suite`/`suite_rev` → plan stamp (AstraEval) | Authoritative score + ceiling; FailSlice → optional `focus_cases`. |
 | **`current_plan`** | Seeded at create when a recipe is present; refreshed by Lead Agent / stages | What the loop executes: recipe name, algorithm, hyperparameters, stages, Data/Eval axes. |
-| **Target metric** | Create override → **suite ceiling** when suite stamped, else recipe `target_metric` / `metric_ceiling` → parsed from goal | Completion gate for the HUD / evaluator. |
+| **Target metric** | Create override → **suite ceiling** when suite stamped, else recipe `target_metric` / `metric_ceiling` → parsed from goal | Completion requires every declared key. Lower-is-better keys include `eval_loss`, `brier`, `ece`, and `nll`. |
 
 ```mermaid
 flowchart LR

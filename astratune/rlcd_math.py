@@ -26,6 +26,73 @@ def standard_brier(u: list[float], y: int) -> float:
     return sum((p - (1.0 if i == y else 0.0)) ** 2 for i, p in enumerate(u))
 
 
+def nll_score(u: list[float], y: int) -> float:
+    """Negative log probability of the labeled option. Lower is better."""
+    if not u or y < 0 or y >= len(u):
+        return float("inf")
+    return -math.log(max(float(u[y]), 1e-12))
+
+
+def expected_calibration_error(
+    confidences: Sequence[float],
+    corrects: Sequence[float],
+    n_bins: int = 10,
+) -> float:
+    """ECE with equal-width bins. Confidence is max option probability.
+
+    Lower is better. Empty input returns 1.0 so a missing eval cannot look
+    perfectly calibrated.
+    """
+    if not confidences or len(confidences) != len(corrects):
+        return 1.0
+    bins: list[list[tuple[float, float]]] = [[] for _ in range(max(1, int(n_bins)))]
+    n = len(confidences)
+    for conf, hit in zip(confidences, corrects):
+        p = max(0.0, min(1.0, float(conf)))
+        idx = max(0, min(len(bins) - 1, int(p * len(bins))))
+        bins[idx].append((p, 1.0 if float(hit) >= 0.5 else 0.0))
+    ece = 0.0
+    for bucket in bins:
+        if not bucket:
+            continue
+        acc = sum(c for _, c in bucket) / len(bucket)
+        conf = sum(p for p, _ in bucket) / len(bucket)
+        ece += abs(acc - conf) * (len(bucket) / n)
+    return ece
+
+
+def apply_temperature(logits: Sequence[float], temperature: float) -> list[float]:
+    """Softmax of logits / T. T <= 0 falls back to T = 1."""
+    t = float(temperature) if float(temperature) > 0 else 1.0
+    return softmax([float(z) / t for z in logits])
+
+
+def fit_temperature(
+    logit_rows: Sequence[Sequence[float]],
+    labels: Sequence[int],
+    *,
+    t_min: float = 0.05,
+    t_max: float = 5.0,
+    steps: int = 40,
+) -> float:
+    """Grid-search a scalar T that minimizes mean NLL. Returns 1.0 if empty."""
+    if not logit_rows or len(logit_rows) != len(labels):
+        return 1.0
+    best_t = 1.0
+    best_nll = float("inf")
+    n = max(2, int(steps))
+    for i in range(n):
+        t = t_min + (t_max - t_min) * (i / (n - 1))
+        total = 0.0
+        for logits, y in zip(logit_rows, labels):
+            total += nll_score(apply_temperature(logits, t), int(y))
+        mean_nll = total / len(logit_rows)
+        if mean_nll < best_nll:
+            best_nll = mean_nll
+            best_t = t
+    return float(best_t)
+
+
 def readout_logit_grads(u: list[float], y: int, score: str = "brier") -> list[float]:
     """∂J/∂z for u = softmax(z). Sums to 0 (softmax is shift-invariant).
 
@@ -113,6 +180,10 @@ __all__ = [
     "softmax",
     "proper_score",
     "standard_brier",
+    "nll_score",
+    "expected_calibration_error",
+    "apply_temperature",
+    "fit_temperature",
     "readout_logit_grads",
     "leave_one_out_advantages",
     "fit_prompt",

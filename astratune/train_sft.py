@@ -7,9 +7,12 @@ import os
 import random
 import shutil
 import sys
+from contextlib import redirect_stdout
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
+
+from astrapretrain.train_cpt import _TeeValLossWriter, select_best_checkpoint
 
 def resolve_data_path(raw_path: str) -> str:
     """Resolve data path across common Mac Mini locations."""
@@ -135,8 +138,17 @@ def run_sft_train(args) -> None:
         batch_size=args.batch_size,
     )
 
-    # 2. Run mlx_lm.lora
+    # 2. Run mlx_lm.lora. Snapshot every eval so the lowest Val-loss step exists.
     import mlx_lm.lora as mlx_lora
+
+    steps_per_eval = int(args.steps_per_eval)
+    save_every = int(args.save_every)
+    if steps_per_eval > 0 and save_every != steps_per_eval:
+        print(
+            f"SFT save_every {save_every} aligned to steps_per_eval {steps_per_eval} "
+            "so the min-val step has a numbered snapshot"
+        )
+        save_every = steps_per_eval
 
     lora_args = argparse.Namespace(
         model=args.model,
@@ -152,8 +164,8 @@ def run_sft_train(args) -> None:
         val_batches=args.val_batches,
         learning_rate=args.learning_rate,
         steps_per_report=args.steps_per_report,
-        steps_per_eval=args.steps_per_eval,
-        save_every=args.save_every,
+        steps_per_eval=steps_per_eval,
+        save_every=save_every,
         max_seq_length=args.max_seq_length,
         num_layers=args.num_layers,
         grad_checkpoint=args.grad_checkpoint,
@@ -176,19 +188,18 @@ def run_sft_train(args) -> None:
 
     print(f"Starting MLX SFT training: model={args.model} iters={args.iters} lr={args.learning_rate} rank={args.lora_rank} batch_size={effective_batch_size}")
     sys.stdout.flush()
-    mlx_lora.run(lora_args)
+    tee = _TeeValLossWriter(sys.stdout)
+    with redirect_stdout(tee):
+        mlx_lora.run(lora_args)
+    tee.flush()
 
-    # 3. Create best/ copy for Astra requirement manifest check (checkpoints/*/)
-    best_dir = os.path.join(args.save_dir, "best")
-    os.makedirs(best_dir, exist_ok=True)
-    for fname in ("adapters.safetensors", "adapter_config.json"):
-        src = os.path.join(args.save_dir, fname)
-        if os.path.exists(src):
-            shutil.copy2(src, os.path.join(best_dir, fname))
+    # best/ is the lowest Val-loss numbered snapshot, not the final adapter.
+    best_dir, best_iter, best_loss = select_best_checkpoint(args.save_dir, tee.val_losses)
 
-    # Write checkpoint_metadata.json for Astra evaluator / specialist
     meta = {
-        "iteration": args.iters,
+        "iteration": int(best_iter if best_iter is not None else args.iters),
+        "total_iters": args.iters,
+        "best_val_loss": best_loss,
         "base_model": args.model,
         "val_split": args.val_split,
         "num_layers": args.num_layers,
@@ -202,7 +213,10 @@ def run_sft_train(args) -> None:
         json.dump(meta, f, indent=2)
     shutil.copy2(meta_path, os.path.join(best_dir, "checkpoint_metadata.json"))
 
-    print(f"SFT fine-tuning complete. Best adapter saved to {best_dir}")
+    print(
+        f"SFT fine-tuning complete. Best adapter saved to {best_dir} "
+        f"(iter={best_iter}, val_loss={best_loss})"
+    )
     sys.stdout.flush()
 
 

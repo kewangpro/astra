@@ -30,8 +30,9 @@ Not every recipe uses every field.
 | `env_kwargs` | Environment constructor arguments (reward weights, `max_steps`, `scramble_moves`, and so on). |
 | `reward_shaping` | Shaping weights, mirrored into the environment. |
 | `curriculum.phases` | Ordered phases. Each phase carries env kwargs plus a `timesteps` budget. Phases may add `advance_when` (a metric gate) and `gate_window` (episodes in the rolling window). |
-| `target_metric` | Default goal threshold. The mission completes when the goal-eval metric reaches it. |
-| `metric_ceiling` | Upper bound used for normalization and the metric-gap display. |
+| `target_metric` | Default goal threshold. The mission completes when every declared key is met. Lower-is-better keys include `eval_loss`, `loss`, `perplexity`, `brier`, `ece`, and `nll`. |
+| `metric_ceiling` | Create-time bound on the target. For higher-is-better keys it is the best allowed target. For lower-is-better keys it is the worst allowed target. Also used for normalization and the metric-gap display. |
+| `capability_suite` | Optional AstraEval suite the loop runs after SFT / CPT / `mlx_lora` train. Platform recipes stamp `robustness_context`. Completion requires the capability score to be present and not worse than the run baseline. A declared `robustness_pass_rate: 0.0` is a presence floor; the baseline comparison is the survival gate. |
 | `eval_lookahead` | Optional. Greedy lookahead depth for goal eval and play; default 0 (policy only). |
 | `autodidactic` | Optional. Settings block for `trainer_type: autodidactic_value` (§4.5). |
 | `dataset_id`/`dataset_rev`, `eval_suite`/`suite_rev` | Pinned data and eval (AstraData / AstraEval). HSTU / CPT / RPT use these; platform Gym recipes stamp per-env suites (`snake`, `tetris`, `game2048`, `rubiks_cube`, MinAtar / Pac-Man / `agent_gym`) so create-time ceilings and loop gates come from AstraEval. |
@@ -51,7 +52,7 @@ flowchart LR
     D --> F
     F -- found --> R
     F -- not found --> E["No recipe: SB3 defaults / LLM plan only"]
-    R --> G["Codegen + suite/goal eval read: hyperparameters, env_kwargs, curriculum, trainer_type, dataset_id, eval_suite, metric_ceiling"]
+    R --> G["Codegen + suite/goal eval read: hyperparameters, env_kwargs, curriculum, trainer_type, dataset_id, eval_suite, capability_suite, metric_ceiling"]
 ```
 
 **Lookup order** (`_load_recipe_for_env` in `backend/agent/code_generator.py`):
@@ -513,25 +514,26 @@ block holds the settings:
 
 | Recipe | Task | Model / data | Goal | Key design |
 |--------|------|--------------|------|------------|
-| `mlx_lora_v1` | `mlx_lora` (`mlx_sft`) | `gemma-3-12b-it-4bit`; prompt/completion JSONL | `eval_loss` ≤ 1.5 | Local LoRA via the MLX CLI |
-| `sft_llama_lora_v1` | `sft` | `Llama-3.1-8B`; `train.jsonl` | `eval_loss` ≤ 1.2 | QLoRA with held-out validation and reasoning traces |
+| `mlx_lora_v1` | `mlx_lora` (`mlx_sft`) | `gemma-3-12b-it-4bit`; prompt/completion JSONL | `eval_loss` ≤ 1.5 and `robustness_pass_rate` | Local LoRA via the SFT runner; `best/` is lowest Val loss; `save_every` matches `steps_per_eval` 100 |
+| `sft_llama_lora_v1` | `sft` | `Llama-3.1-8B`; `train.jsonl` | `eval_loss` ≤ 1.2 and `robustness_pass_rate` | QLoRA; complete only if `robustness_context` holds vs baseline |
 | `reasoning_star_v1` | `star` (`mlx_star`) | `gemma-3-1b-it-4bit`; exact-match cases | `pass_rate` ≥ 0.75 | STaR with rationalization |
 | `reasoning_star_smoke_v1` | `star` | same, 2 iterations | `pass_rate` ≥ 0.01 | Wiring check |
-| `cpt_smoke_v1` | `cpt` (`mlx_cpt`) | `gemma-3-1b-it-4bit`; `cpt_smoke.jsonl` | `eval_loss` ≤ 10 | Full-sequence cross-entropy on a handful of `{"text"}` documents (1 iteration) |
-| `cpt_wikitext_v1` | `cpt` (`mlx_cpt`) | `gemma-3-1b-it-4bit`; `cpt_wikitext@1`; suite `cpt_perplexity` | `eval_loss` ≤ 2.5 | Full-sequence CE with `--pack-sequences`, `--grad-checkpoint`, lowest-`Val loss` `best/` (50 iters) |
+| `cpt_smoke_v1` | `cpt` (`mlx_cpt`) | `gemma-3-1b-it-4bit`; `cpt_smoke.jsonl` | `eval_loss` ≤ 10 and `robustness_pass_rate` | Full-sequence cross-entropy on a handful of `{"text"}` documents (1 iteration). Not `path_verify`; `robustness_context` must not drop vs baseline |
+| `cpt_wikitext_v1` | `cpt` (`mlx_cpt`) | `gemma-3-1b-it-4bit`; `cpt_wikitext@1`; suite `cpt_perplexity` | `eval_loss` ≤ 2.5 and `robustness_pass_rate` | Full-sequence CE; lowest-`Val loss` `best/`; `robustness_context` must not drop vs baseline |
 | `rpt_smoke_v1` | `rpt` (`mlx_rpt`) | `gemma-3-1b-it-4bit`; suite `rpt_prefix` | path_verify (v1.1.0) | A handful of text prefixes, 2 generations each, short completions (1 iteration); completes on clean train + checkpoint + `experiment_manifest` |
 | `grpo_packed_async_smoke_v1` | `grpo` | `mlx_grpo_routing`; `prompts_per_step=2` | path_verify (v1.1.0) | Packed multi-prompt × K latency smoke; `report_window_steps` pinned to iters |
 | `grft_harvest_smoke_v1` | `agrpo` / harvest | `astrarl.cli grft_harvest` | path_verify (v1.1.0) | Live G-RFT → verified SFT JSONL; Orchestrator completes without 0.01 metric bar |
 | `nemotron_rpt_math_v1` | `rpt` | `nemotron_cc_math@1` | `reward_rate` ≥ 0.01 | Bounded Nemotron-CC-Math RPT |
-| `nemotron_cpt_code_v1` | `cpt` | `nemotron_pretraining_code@1` | `eval_loss` | Bounded Nemotron code CPT |
+| `nemotron_cpt_code_v1` | `cpt` | `nemotron_pretraining_code@1`; suite `cpt_perplexity` | `eval_loss` ≤ 20 and `robustness_pass_rate` | Bounded Nemotron code CPT; `robustness_context` must not drop vs baseline |
 | `nemotron_rlvr_grpo_v1` | `grpo` | `mlx_grpo_generic` + `nemotron_rl_math@1` | `mean_reward` | Bounded Nemotron RLVR |
-| `nemotron_sft_replay_v1` | `sft` | `nemotron_post_training@1` | `eval_loss` | Bounded post-training SFT replay |
+| `nemotron_sft_replay_v1` | `sft` | `nemotron_post_training@1` | `eval_loss` ≤ 20 and `robustness_pass_rate` | Bounded post-training SFT replay; `best/` is lowest Val loss |
 | `rpt_reasoning_v1` | `rpt` (`mlx_rpt`) | `DeepSeek-R1-Distill-Qwen-1.5B-4bit`; `rpt_gsm8k@1` | `reward_rate` ≥ 0.35 | Entropy-filtered prefix GRPO ($G=4$, `max_tokens=256`, DAPO clip-higher `[0.2, 0.28]`, 4 prefixes/step) |
 | `hstu_ml1m_v1` (v1.2.0) | `hstu` | MovieLens-1M | `hr_at_10` ≥ 0.05 (0.35) | From-scratch HSTU next-item model |
 
 - **`mlx_lora_v1`:** LoRA rank 8, scale 20, 16 layers, lr 1e-5, 600 iterations, batch 1, max sequence 2560,
   gradient checkpointing, `mask_prompt` on (loss only on the completion). Validation: 25 batches every 100 steps.
-  `eval_loss` is lower-is-better, so the target is an upper bound.
+  `save_every` is 100, matching `steps_per_eval`, so the lowest Val-loss snapshot can become `best/`.
+  `eval_loss` is lower-is-better, so the target is an upper bound. Completion also requires `robustness_context` not to drop vs the run baseline.
 - **`sft_llama_lora_v1`:** LoRA r=16, α=32, dropout 0.05, lr 2e-4, 3 epochs, batch 4, 10% validation split, max
   sequence 4096, `preserve_reasoning` on. It is dispatched by name; there is no env-map default for plain `sft`.
 - **`reasoning_star_v1`:** Self-Taught Reasoner on exact-match arithmetic and logic JSONL cases. It samples
