@@ -72,7 +72,7 @@ A task is the objective. An algorithm is the update rule. `task_type` is the san
 | Gym-coupled worker | Typical `gym_id` | Typical `learner_id` |
 |---|---|---|
 | Environment RL (`rl`) | `gymnasium:<env_id>`, `agent_gym_vector` | `sb3_ppo` / `sb3_dqn` / … |
-| Routing / Generic GRPO (`grpo`) | `routing_prompt`, `generic_jsonl` | `mlx_grpo_routing`, `mlx_grpo_generic` |
+| Routing / Generic GRPO (`grpo`) | `routing_prompt`, `generic_jsonl` | `mlx_grpo_routing`, `mlx_grpo_generic`. Empty `use_case` on `mlx_grpo_generic` scores `rlvr.jsonl` with platform RLVR hooks; a bound product plugin still wins. |
 | Agent GRPO (`agrpo`) | `agent_gym_text`, `e2e_stubs` | `mlx_grpo_traj` |
 | OPD (`opd`) | `routing_prompt` | `mlx_opd` |
 

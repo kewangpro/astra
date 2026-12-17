@@ -45,6 +45,7 @@ flowchart LR
   Pre -.->|"collect_group_grpo_math"| RL
   Pre -.->|"lora_io"| Tune
   Data -->|"pretrain_corpus_Nemotron"| Pre
+  Data -->|"RLVR_jsonl"| RL
   Data -->|"traj_schema_G-RFT"| RL
   RL -->|"verified_SFT_JSONL"| Tune
   Loop -->|"suite.run"| Eval
@@ -156,8 +157,11 @@ flowchart LR
     Plugin[UseCasePlugin]
     Assets[oracle_cases_prompts_adapters]
   end
-  platform -->|"python_-m_astrarl_astratune_astrapretrain.cli_--use-case"| product
+  platform -->|"bound_--use-case"| product
+  platform -->|"empty_grpo_generic"| RLVR[platform_RLVR_hooks]
 ```
+
+A bound `--use-case` loads that product plugin. `grpo_generic` with an empty use-case skips the product plugin and scores `rlvr.jsonl` with platform RLVR hooks.
 
 | Astra owns | Product owns |
 |---|---|
@@ -170,17 +174,20 @@ flowchart LR
 Product learner files are plugins, not standalone CLIs. Once `astrarl.make` / `astratune.make` / `astrapretrain.make(..., use_execv=True).learn()` execs `python -m astrarl.cli|astratune.cli|astrapretrain.cli <cmd> --use-case <name> --workspace <dir>`, control flows through `astra_plugin` in three steps:
 
 ```text
-python -m astrarl.cli | astratune.cli | astrapretrain.cli <cmd> --use-case <name> --workspace <dir> [learner flags]
+python -m astrarl.cli | astratune.cli | astrapretrain.cli <cmd> [--use-case <name>] --workspace <dir> [learner flags]
   │  1. os.chdir(workspace) + ensure_workspace_on_path(workspace)
   │     (adds <workspace>/.astra_plugins & <parent>/.astra_plugins so branded names
   │      like `ensemble` do not collide with top-level files like repo-root ensemble.py)
-  │  2. load_use_case(name) → import `<name>` (or `<name>.usecase`)
+  │  2. If `grpo_generic` and both `--use-case` and `ASTRA_USE_CASE` are empty:
+  │     parse with `astrarl.rlvr_hooks` and run platform RLVR hooks. Otherwise
+  │     load_use_case(name) → import `<name>` (or `<name>.usecase`)
   │     must expose make_hooks + parse_args (UseCasePlugin)
   │  3. plugin.parse_args(cmd, rest)  (or fill_defaults fallback) → Namespace
   │
   ├── Pattern A — Hook bag (make_hooks + validate_hooks)   [grpo, grpo_generic, agrpo, opd, dpo, rlcd]
   │     └─► Astra drives loop (run_grpo_routing_train / run_grpo_generic_train /
-  │         run_grpo_traj_train / run_opd_train / run_dpo_train / run_rlcd_train), calling product hooks.*
+  │         run_grpo_traj_train / run_opd_train / run_dpo_train / run_rlcd_train).
+  │         Bound commands call product hooks.*; empty `grpo_generic` calls platform RLVR hooks.
   │
   ├── Pattern B — Harvest runner (get_runner)              [distill, rft, star]
   │     └─► Product runner(args) performs domain harvest/filtering, then calls back
@@ -192,7 +199,7 @@ python -m astrarl.cli | astratune.cli | astrapretrain.cli <cmd> --use-case <name
 
 | Pattern | CLI & commands | Control flow |
 |---|---|---|
-| **A. Hook bag (`make_hooks`)** | `astrarl.cli`: `grpo`, `grpo_generic`, `agrpo`, `opd`; `astratune.cli`: `dpo`, `rlcd` | Astra validates `plugin.make_hooks(cmd)` via `validate_hooks(cmd, hooks)` and runs the platform loop (`run_*`), calling into `hooks.*` for product data, prompts, reward/oracle, eval, and checkpoint wrappers (`astratune.lora_io`). |
+| **A. Hook bag (`make_hooks`)** | `astrarl.cli`: `grpo`, `grpo_generic`, `agrpo`, `opd`; `astratune.cli`: `dpo`, `rlcd` | Astra validates `plugin.make_hooks(cmd)` via `validate_hooks(cmd, hooks)` and runs the platform loop (`run_*`), calling into `hooks.*` for product data, prompts, reward/oracle, eval, and checkpoint wrappers (`astratune.lora_io`). `grpo_generic` with an empty use-case uses platform RLVR hooks (`astrarl/rlvr_hooks.py`) instead of a product plugin. A bound `--use-case` still loads that product plugin. |
 | **B. Harvest runner (`get_runner`)** | `astratune.cli`: `distill`, `rft`, `star` | Astra invokes `plugin.get_runner(cmd)(args)`; the product runs teacher/rejection/STaR harvest and hands tokenized survivors back to `astratune.ce_loop.run_ce_lora_steps(...)`. |
 | **C. parse_args only** | `astratune.cli`: `sft`; `astrapretrain.cli`: `cpt`, `rpt` | Plugin supplies CLI defaults/paths via `parse_args`. AstraTune runs `run_sft_train(args)` over chat JSONL. AstraPreTrain runs `run_cpt_train(args)` (full-sequence CE, `mask_prompt` false) or `run_rpt_train(args)` over `{"text"}` JSONL (local file or AstraData `dataset_id@rev`; strict resolution raises `FileNotFoundError` on missing custom paths). The RPT reward is platform-owned (the corpus is the label). An empty use-case uses the platform parser (and packaged smoke only when `--data` and `--dataset-id` are omitted or `*_smoke.jsonl`). |
 
@@ -250,7 +257,7 @@ flowchart LR
   RPTBest --> Arena
 ```
 
-Language-model PPO is not a reinforcement fine-tuning algorithm. PPO runs only as environment RL (including the AgentGym MLP policy). Rejection sampling (`rft`) keeps oracle-correct student completions and runs SFT on them. GRPO is **online** RL: `mlx_grpo_routing` scores on-policy **single-turn** rollouts with the routing oracle, while `mlx_grpo_generic` (`astrarl.cli grpo_generic`, `gym_id: generic_jsonl`) runs the same online GRPO loop over arbitrary JSONL prompts + `RewardPlugin` (e.g. Query Understanding) and scores from its own live/logged `Pass rate` or continuous `Mean reward` (`MEAN_REWARD_RE`, supporting both `Mean reward: X` and bracketed `[... mean_reward=X]`) rather than Conductor routing `bare_eval`. For local MLX generation (`astrarl/rollout.py`), `MLXRolloutBackend` prefills the shared prompt KV cache once (`make_prompt_cache`) and decodes all `K` group rollouts in a single Metal pass via `mlx_lm.generate.batch_generate` (with automatic fallback to serial generation). When `prompts_per_step > 1`, `generate_many` / `collect_groups` pack `prompts_per_step × K` into one batched call; `AsyncGroupPrefetcher` overlaps next-step collect with LoRA backward (true overlap for OpenAI-compat rollouts; MLX stays single-threaded via model lock). Trainers emit `experiment_manifest.json`; OPD/RPT/GRPO log thinking-length collapse warnings. Routing, generic, and trajectory GRPO support within-group advantages (`baseline_mode="group_mean"`), non-negative Schulman k3 KL tethering (`kl_beta`, anchored to a frozen warm-start snapshot via `lora_io.snapshot_trainable`/`install_trainable` swapped once per step), multi-epoch PPO clipping (`ppo_epochs >= 2`), and multi-prompt gradient accumulation (`prompts_per_step`). Agent GRPO (`agrpo`) is **online multi-turn** tool RL: K same-task trajectories in AgentGym text (or e2e stubs), trajectory-level reward with token-accurate turn credit, canonical `trajectories.jsonl` emit, GRPO over assistant turns — not routing `score_completion`. Offline multi-turn fuel uses live G-RFT harvest (`astrarl.cli grft_harvest`) → verified SFT JSONL for AstraTune. DPO is **offline** preference learning via AstraTune (`mlx_dpo`): the same oracle labels chosen/rejected pairs, then a preference loss trains on that set (no policy-gradient step on live rollouts). RLCD (AstraTune `mlx_rlcd`) trains a calibrated distribution over declared option strings after `Answer:` with a Brier (or log) score; Choice-facing runs use fixed `--cases` JSONL (offline data) with empty-rationale stage 1 to match live readout. Live Choice endpoints that post an empty rationale should use recipes with `empty_rationale: true`.
+Language-model PPO is not a reinforcement fine-tuning algorithm. PPO runs only as environment RL (including the AgentGym MLP policy). Rejection sampling (`rft`) keeps oracle-correct student completions and runs SFT on them. GRPO is **online** RL: `mlx_grpo_routing` scores on-policy **single-turn** rollouts with the routing oracle, while `mlx_grpo_generic` (`astrarl.cli grpo_generic`, `gym_id: generic_jsonl`) runs the same online GRPO loop over arbitrary JSONL prompts + `RewardPlugin` (e.g. Query Understanding, or the platform RLVR verifier when no product plugin is bound) and scores from its own live/logged `Pass rate` or continuous `Mean reward` (`MEAN_REWARD_RE`, supporting both `Mean reward: X` and bracketed `[... mean_reward=X]`) rather than Conductor routing `bare_eval`. For local MLX generation (`astrarl/rollout.py`), `MLXRolloutBackend` prefills the shared prompt KV cache once (`make_prompt_cache`) and decodes all `K` group rollouts in a single Metal pass via `mlx_lm.generate.batch_generate` (with automatic fallback to serial generation). When `prompts_per_step > 1`, `generate_many` / `collect_groups` pack `prompts_per_step × K` into one batched call; `AsyncGroupPrefetcher` overlaps next-step collect with LoRA backward (true overlap for OpenAI-compat rollouts; MLX stays single-threaded via model lock). Trainers emit `experiment_manifest.json`; OPD/RPT/GRPO log thinking-length collapse warnings. Routing, generic, and trajectory GRPO support within-group advantages (`baseline_mode="group_mean"`), non-negative Schulman k3 KL tethering (`kl_beta`, anchored to a frozen warm-start snapshot via `lora_io.snapshot_trainable`/`install_trainable` swapped once per step), multi-epoch PPO clipping (`ppo_epochs >= 2`), and multi-prompt gradient accumulation (`prompts_per_step`). Agent GRPO (`agrpo`) is **online multi-turn** tool RL: K same-task trajectories in AgentGym text (or e2e stubs), trajectory-level reward with token-accurate turn credit, canonical `trajectories.jsonl` emit, GRPO over assistant turns — not routing `score_completion`. Offline multi-turn fuel uses live G-RFT harvest (`astrarl.cli grft_harvest`) → verified SFT JSONL for AstraTune. DPO is **offline** preference learning via AstraTune (`mlx_dpo`): the same oracle labels chosen/rejected pairs, then a preference loss trains on that set (no policy-gradient step on live rollouts). RLCD (AstraTune `mlx_rlcd`) trains a calibrated distribution over declared option strings after `Answer:` with a Brier (or log) score; Choice-facing runs use fixed `--cases` JSONL (offline data) with empty-rationale stage 1 to match live readout. Live Choice endpoints that post an empty rationale should use recipes with `empty_rationale: true`.
 
 ```mermaid
 flowchart LR
@@ -268,6 +275,22 @@ flowchart LR
   Prefill --> Think
   Backward --> Manifest
 ```
+
+Empty-use-case math RLVR uses the same loop. AstraData writes `rlvr.jsonl`, platform hooks score each completion, and the trainer prints that score as `mean_reward`:
+
+```mermaid
+flowchart LR
+  Slice["nemotron_rl_math@1 rlvr.jsonl"]
+  Recipe["nemotron_rlvr_grpo_v1"]
+  CLI["grpo_generic empty use_case"]
+  Hooks["astrarl.rlvr_hooks"]
+  Train["mlx_grpo_generic"]
+  Gate["mission mean_reward"]
+  Slice --> Recipe --> CLI --> Hooks --> Train --> Gate
+  Hooks -->|"same verifier score"| Gate
+```
+
+`nemotron_rl_math@1` materializes public `nvidia/Nemotron-RL-Math-v2`. When the datasets-server rows API fails, the materializer reads `data/train.jsonl`. Rows with `question` and `expected_answer` are kept, capped at 256. The source field `verifier_type` is not copied, so those rows stamp `exact_match`. Equivalence match accepts the stripped completion or its last non-empty line. Unknown verifier tags, a missing file, and an empty case list fail before model load. A bound product `--use-case` still loads that plugin. The recipe stamps no `eval_suite` and gates on live `mean_reward` ≥ 0.01, which is a wiring bar.
 
 **Decision foundation approach** (Astra recipes dispatch only): public HF cases and/or product exporters → `decision_cases` JSONL → foundation LoRA → optional continue → specialize/focus → live RLCD readout. Product recipes may also one-shot from-scratch or routing-only RLCD. Recipes stamp `eval_suite: decision_calib` so create-time ceilings come from that suite (`brier` primary). Mission complete reads the post-temperature frozen-test block and requires every declared key: `brier`, `ece`, and `nll`. Readout `pass_rate` is diagnostic. Temperature is fit by NLL on the cal split only. Eval-only stress slices (permutation, clone, sink) are diagnostics, not the mission gate. Product `:8082` swap stays Choice A/B + hermetic 190/190. Live `DECISION_MIN_MARGIN` is unchanged.
 
@@ -385,7 +408,7 @@ flowchart TD
 | `use_case` | importable module | Product `UseCasePlugin` — bound at **mission create** (`MissionCreate.use_case`, goal marker `use_case: …` / `--use-case …`, or Lead Agent from the product named in the goal). Not recipe HP. |
 | `ASTRA_USE_CASE` | env (optional) | Last-resort bare-CLI fallback when `--use-case` was omitted; **not** the mission product binding. |
 
-Resolution for `astra_pkg_root`: recipe HP `astra_pkg_root` → env `ASTRA_PKG_ROOT` (`settings.pkg_root`) → `/Users/kewang/astra-pkg`. Facade call is `astratune.make` / `astrarl.make` / `astrapretrain.make(..., use_execv=True).learn()` — the wrapper process image is replaced by `python -m astrarl.cli` / `astratune.cli` / `astrapretrain.cli` (same pid), which loads the product plugin via plan-baked `--use-case` (or `ASTRA_USE_CASE` only if unset). CPT and RPT with an empty use-case use the platform parser; corpus paths resolve strictly — `--dataset-id` / `astradata:<id>@<rev>` freezes via `astradata/pretrain_corpus.py` (`rpt_gsm8k@1`, `cpt_wikitext@1`, or `pretrain_local`), only empty/`*_smoke.jsonl` uses the packaged smoke corpus (`cpt_smoke.jsonl` / `rpt_smoke.jsonl`), and missing custom paths raise `FileNotFoundError`. Batch size is clamped to the split. Loss-like metrics are lower-is-better.
+Resolution for `astra_pkg_root`: recipe HP `astra_pkg_root` → env `ASTRA_PKG_ROOT` (`settings.pkg_root`) → `/Users/kewang/astra-pkg`. Facade call is `astratune.make` / `astrarl.make` / `astrapretrain.make(..., use_execv=True).learn()` — the wrapper process image is replaced by `python -m astrarl.cli` / `astratune.cli` / `astrapretrain.cli` (same pid), which loads the product plugin via plan-baked `--use-case` (or `ASTRA_USE_CASE` only if unset). `grpo_generic`, CPT, and RPT with an empty use-case use the platform parser; empty `grpo_generic` then scores `rlvr.jsonl` with `astrarl.rlvr_hooks`. CPT and RPT corpus paths resolve strictly: `--dataset-id` / `astradata:<id>@<rev>` freezes via `astradata/pretrain_corpus.py` (`rpt_gsm8k@1`, `cpt_wikitext@1`, or `pretrain_local`), only empty/`*_smoke.jsonl` uses the packaged smoke corpus (`cpt_smoke.jsonl` / `rpt_smoke.jsonl`), and missing custom paths raise `FileNotFoundError`. Batch size is clamped to the split. Loss-like metrics are lower-is-better.
 
 **SFT / CPT promote.** `best/` is the lowest Val-loss snapshot. Mission complete requires `eval_loss` and a capability score that did not drop vs the run baseline. Platform SFT / CPT / `mlx_lora` run AstraEval `robustness_context`. Ensemble SFT and post-training stage 1 run routing `bare_eval`.
 

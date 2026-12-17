@@ -7,9 +7,10 @@ gym_id: generic_jsonl
 domain: nlp
 description: >
   Bounded Nemotron-RL math RLVR template for mlx_grpo_generic. Materialize
-  ``nemotron_rl_math@1`` (set HF_TOKEN for gated subsets) to produce
-  ``rlvr.jsonl`` and bind a generic GRPO ``use_case`` plugin at mission create.
-  Path-verify / Mini-safe max_docs only.
+  ``nemotron_rl_math@1`` from public ``nvidia/Nemotron-RL-Math-v2`` to produce
+  ``rlvr.jsonl``. With no product ``use_case``, the platform RLVR verifier
+  scores ``exact_match`` rows and the mission gates on that ``mean_reward``.
+  Mini-safe max_docs only.
 
 dataset_id: nemotron_rl_math
 dataset_rev: 1
@@ -43,5 +44,5 @@ hyperparameters:
   clip_epsilon: 0.1
   max_grad_norm: 1.0
   steps_per_report: 1
-  steps_per_eval: 999
+  steps_per_eval: 2
   save_every: 2

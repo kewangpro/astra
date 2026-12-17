@@ -158,6 +158,16 @@ def test_nemotron_materializers_offline(tmp_path: Path):
     assert meta["n_docs"] == 2
     assert (tmp_path / "nemotron_pretraining_code" / "1" / "corpus.jsonl").is_file()
 
+    from astradata.nemotron import NEMOTRON_SPECS, rows_from_jsonl_text
+
+    assert NEMOTRON_SPECS["nemotron_rl_math"]["hf_id"] == "nvidia/Nemotron-RL-Math-v2"
+    parsed = rows_from_jsonl_text(
+        '{"question":"q","expected_answer":"a","verifier_type":"math_with_judge"}\n'
+    )
+    assert parsed[0]["expected_answer"] == "a"
+    mapped = row_to_rlvr(parsed[0])
+    assert mapped["verifier"] == "exact_match"
+
     rl_rows = [
         {"question": "q1", "expected_answer": "a1"},
         {"id": "2", "prompt": "q2", "answer": "a2", "verifier_tags": ["em"]},
@@ -172,6 +182,28 @@ def test_nemotron_materializers_offline(tmp_path: Path):
     assert meta2["corpus_file"] == "rlvr.jsonl"
     lines = (tmp_path / "nemotron_rl_math" / "1" / "rlvr.jsonl").read_text().splitlines()
     assert json.loads(lines[0])["expected_answer"] == "a1"
+
+
+def test_nemotron_rl_math_jsonl_fallback_when_rows_api_fails(tmp_path: Path, monkeypatch):
+    rev_root = tmp_path / "nemotron_rl_math" / "1"
+
+    def failing_rows(*_a, **_k):
+        raise RuntimeError("501 parquet")
+
+    monkeypatch.setattr("astradata.nemotron.fetch_hf_rows", failing_rows)
+    monkeypatch.setattr(
+        "astradata.nemotron.fetch_hf_jsonl_rows",
+        lambda *_a, **_k: [
+            {"question": "", "expected_answer": "", "verifier_type": "math_with_judge"},
+            {"question": "2+2?", "expected_answer": "4", "verifier_type": "math_with_judge"},
+        ],
+    )
+    meta = materialize_nemotron_slice(rev_root, dataset_id="nemotron_rl_math", rev=1)
+    assert meta["n_docs"] == 1
+    row = json.loads((rev_root / "rlvr.jsonl").read_text().splitlines()[0])
+    assert row["question"] == "2+2?"
+    assert row["expected_answer"] == "4"
+    assert row["verifier"] == "exact_match"
 
 
 def test_nemotron_fetch_failure_does_not_poison_cache_and_hydrates_external_ref(tmp_path: Path):

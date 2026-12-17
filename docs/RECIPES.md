@@ -525,7 +525,7 @@ block holds the settings:
 | `grft_harvest_smoke_v1` | `agrpo` / harvest | `astrarl.cli grft_harvest` | path_verify (v1.1.0) | Live G-RFT → verified SFT JSONL; Orchestrator completes without 0.01 metric bar |
 | `nemotron_rpt_math_v1` | `rpt` | `nemotron_cc_math@1` | `reward_rate` ≥ 0.01 | Bounded Nemotron-CC-Math RPT |
 | `nemotron_cpt_code_v1` | `cpt` | `nemotron_pretraining_code@1`; suite `cpt_perplexity` | `eval_loss` ≤ 20 and `robustness_pass_rate` | Bounded Nemotron code CPT; `robustness_context` must not drop vs baseline |
-| `nemotron_rlvr_grpo_v1` | `grpo` | `mlx_grpo_generic` + `nemotron_rl_math@1` | `mean_reward` | Bounded Nemotron RLVR |
+| `nemotron_rlvr_grpo_v1` | `grpo` | `mlx_grpo_generic` + `nemotron_rl_math@1` | `mean_reward` ≥ 0.01 | Bounded Nemotron RLVR; platform verifier, no product plugin |
 | `nemotron_sft_replay_v1` | `sft` | `nemotron_post_training@1` | `eval_loss` ≤ 20 and `robustness_pass_rate` | Bounded post-training SFT replay; `best/` is lowest Val loss |
 | `rpt_reasoning_v1` | `rpt` (`mlx_rpt`) | `DeepSeek-R1-Distill-Qwen-1.5B-4bit`; `rpt_gsm8k@1` | `reward_rate` ≥ 0.35 | Entropy-filtered prefix GRPO ($G=4$, `max_tokens=256`, DAPO clip-higher `[0.2, 0.28]`, 4 prefixes/step) |
 | `hstu_ml1m_v1` (v1.2.0) | `hstu` | MovieLens-1M | `hr_at_10` ≥ 0.05 (0.35) | From-scratch HSTU next-item model |
@@ -558,6 +558,17 @@ block holds the settings:
   [`scripts/smoke_phase149.sh`](../scripts/smoke_phase149.sh) (idle-gate; dispatch retries; one mission at a time).
 - **`nemotron_*`:** Bounded Mini-safe Nemotron slices (`nemotron_cc_math` / `nemotron_pretraining_code` /
   `nemotron_rl_math` / `nemotron_post_training`) for RPT, CPT, `mlx_grpo_generic` RLVR, and AstraTune SFT replay.
+- **`nemotron_rlvr_grpo_v1`:** Materialize `nemotron_rl_math@1` to
+  `data/astradata/nemotron_rl_math/1/rlvr.jsonl` under the Mini `finetune_dir`. The slice comes
+  from public `nvidia/Nemotron-RL-Math-v2` (`data/train.jsonl` when the rows API is unavailable).
+  The source field `verifier_type` is not copied, so kept rows stamp `exact_match`.
+  Dispatch with no `use_case`. `astrarl.cli grpo_generic` then loads platform RLVR hooks, scores
+  `exact_match` / `exact` / `em` rows, and prints `Mean reward:` from that same verifier. The
+  mission gates on live `mean_reward` ≥ 0.01. That bar is a wiring check, not a Nemotron
+  benchmark score. `steps_per_eval` matches `iters` so the 2-step run prints a post-update mean
+  reward. A bound product `use_case` still loads that plugin and does not use the platform scorer.
+  Mini mission `b1a838a5` printed baseline and post-update `mean_reward` `0.0` and recorded that
+  same number. The score stayed below `0.01`, so the mission stayed incomplete.
 - **Smoke recipes** (`*_smoke_v1`): 1–2 iterations on a 1B model to verify wiring, never quality. Phase 152:
   `rpt_smoke_v1` / `grpo_packed_async_smoke_v1` / `grft_harvest_smoke_v1` set `path_verify: true` +
   `report_window_steps` so the Orchestrator **completes** on clean sandbox + checkpoint +

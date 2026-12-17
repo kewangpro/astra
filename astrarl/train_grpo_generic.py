@@ -1,6 +1,7 @@
 """Generic (non-routing) GRPO trainer — JSONL prompts + RewardPlugin.
 
-Used for Query Understanding / Reason-on-GAP once a product plugin supplies hooks.
+Used for Query Understanding / Reason-on-GAP once a product plugin supplies hooks,
+and for platform RLVR JSONL when ``grpo_generic`` runs with an empty use-case.
 Mirrors routing GRPO math (within-group advantages, Schulman k3 KL tether,
 PPO epochs, multi-prompt gradient accumulation) without routing case-pool /
 EMAIL_CASES coupling.
@@ -62,6 +63,13 @@ def load_jsonl_cases(path: Path) -> list[dict[str, Any]]:
 
 def run_grpo_generic_train(args, hooks) -> dict[str, Any]:
     """Train with ``hooks.make_reward_plugin`` / ``load_cases`` / tokenize helpers."""
+    # Validate fuel before model load so a missing file or unknown verifier
+    # exits without touching the checkpoint host's GPU memory.
+    plugin = hooks.make_reward_plugin(args)
+    cases = hooks.load_cases(args)
+    if not cases:
+        raise SystemExit("train_grpo_generic: empty case list")
+
     import mlx.core as mx
     import mlx.nn as nn
     import mlx.optimizers as optim
@@ -92,11 +100,6 @@ def run_grpo_generic_train(args, hooks) -> dict[str, Any]:
     else:
         print("Cold start (no adapter loaded)")
     model.train()
-
-    plugin = hooks.make_reward_plugin(args)
-    cases = hooks.load_cases(args)
-    if not cases:
-        raise SystemExit("train_grpo_generic: empty case list")
 
     eps_low, eps_high = resolve_clip_epsilons(
         args.clip_epsilon,

@@ -35,11 +35,15 @@ NEMOTRON_SPECS: Dict[str, Dict[str, Any]] = {
         "default_max_docs": 200,
     },
     "nemotron_rl_math": {
-        "hf_id": "nvidia/Nemotron-RL-Math",
+        # v1 id is gone; v2 is the public replacement. The datasets-server
+        # viewer for v2 is currently unreadable, so materialize from the
+        # released JSONL when the rows API fails.
+        "hf_id": "nvidia/Nemotron-RL-Math-v2",
         "config": "default",
         "split": "train",
         "kind": "rlvr",
         "default_max_docs": 256,
+        "jsonl_path": "data/train.jsonl",
     },
     "nemotron_rl_instruction": {
         "hf_id": "nvidia/Nemotron-RL-Instruction-Following",
@@ -70,6 +74,36 @@ def _default_json_fetcher(url: str, timeout: float = 45.0) -> dict:
     req = urllib.request.Request(url, headers=_hf_headers())
     with urllib.request.urlopen(req, timeout=timeout) as resp:
         return json.loads(resp.read().decode("utf-8"))
+
+
+def rows_from_jsonl_text(text: str) -> List[dict]:
+    """Parse a released HF JSONL artifact into row dicts."""
+    rows: List[dict] = []
+    for line in text.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            obj = json.loads(line)
+        except Exception:
+            continue
+        if isinstance(obj, dict):
+            rows.append(obj)
+    return rows
+
+
+def fetch_hf_jsonl_rows(
+    hf_id: str,
+    jsonl_path: str,
+    *,
+    timeout: float = 120.0,
+) -> List[dict]:
+    """Download a public dataset JSONL when the datasets-server rows API fails."""
+    rel = str(jsonl_path).lstrip("/")
+    url = f"https://huggingface.co/datasets/{hf_id}/resolve/main/{rel}"
+    req = urllib.request.Request(url, headers=_hf_headers())
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        return rows_from_jsonl_text(resp.read().decode("utf-8"))
 
 
 def hydrate_hf_placeholder(
@@ -233,13 +267,27 @@ def materialize_nemotron_slice(
                 fetcher=fetch,
             )
         except Exception as exc:
-            has_tok = bool(
-                os.environ.get("HF_TOKEN") or os.environ.get("HUGGING_FACE_HUB_TOKEN")
-            )
-            hint = "" if has_tok else " (set HF_TOKEN for gated nvidia/* HF datasets)"
-            raise RuntimeError(
-                f"failed to fetch {spec['hf_id']} ({cfg}:{spec['split']}){hint}: {exc}"
-            ) from exc
+            jsonl_path = str(spec.get("jsonl_path") or "").strip()
+            if jsonl_path and fetcher is None:
+                try:
+                    rows = fetch_hf_jsonl_rows(str(spec["hf_id"]), jsonl_path)
+                except Exception as jsonl_exc:
+                    has_tok = bool(
+                        os.environ.get("HF_TOKEN") or os.environ.get("HUGGING_FACE_HUB_TOKEN")
+                    )
+                    hint = "" if has_tok else " (set HF_TOKEN for gated nvidia/* HF datasets)"
+                    raise RuntimeError(
+                        f"failed to fetch {spec['hf_id']} ({cfg}:{spec['split']}){hint}: "
+                        f"{exc}; jsonl fallback failed: {jsonl_exc}"
+                    ) from jsonl_exc
+            else:
+                has_tok = bool(
+                    os.environ.get("HF_TOKEN") or os.environ.get("HUGGING_FACE_HUB_TOKEN")
+                )
+                hint = "" if has_tok else " (set HF_TOKEN for gated nvidia/* HF datasets)"
+                raise RuntimeError(
+                    f"failed to fetch {spec['hf_id']} ({cfg}:{spec['split']}){hint}: {exc}"
+                ) from exc
 
     source_desc = f"hf:{spec['hf_id']}/{cfg}:{spec['split']}"
 

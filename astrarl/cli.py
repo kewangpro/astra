@@ -42,8 +42,19 @@ def cmd_opd(args: argparse.Namespace) -> None:
     run_opd_train(_ns_from_args(args), hooks)
 
 
+def _resolved_use_case(explicit: str | None) -> str:
+    return (explicit or os.environ.get("ASTRA_USE_CASE") or "").strip()
+
+
 def cmd_grpo_generic(args: argparse.Namespace) -> None:
     from astrarl.train_grpo_generic import run_grpo_generic_train
+
+    if not _resolved_use_case(getattr(args, "use_case", "")):
+        from astrarl.rlvr_hooks import make_hooks
+
+        hooks = validate_hooks("grpo_generic", make_hooks())
+        run_grpo_generic_train(_ns_from_args(args), hooks)
+        return
 
     plugin = load_use_case(args.use_case)
     make = getattr(plugin, "make_hooks", None)
@@ -120,10 +131,18 @@ def main(argv: list[str] | None = None) -> None:
         _COMMANDS[known.command](harvest_args)
         return
 
+    use_case = _resolved_use_case(known.use_case)
+    platform_generic = known.command == "grpo_generic" and not use_case
+
     if any(a in ("-h", "--help") for a in rest):
         workspace = known.workspace or known.finetune_dir or ""
         if workspace:
             ensure_workspace_on_path(workspace)
+        if platform_generic:
+            from astrarl.rlvr_hooks import build_argparser
+
+            build_argparser().parse_args(rest)
+            sys.exit(0)
         try:
             plugin = load_use_case(known.use_case)
             parse = getattr(plugin, "parse_args", None)
@@ -139,23 +158,28 @@ def main(argv: list[str] | None = None) -> None:
         os.chdir(workspace)
         ensure_workspace_on_path(workspace)
 
-    plugin = load_use_case(known.use_case)
-    parse = getattr(plugin, "parse_args", None)
-    if callable(parse):
-        args = parse(known.command, rest)
-    else:
-        args = argparse.Namespace(
-            command=known.command,
-            use_case=known.use_case,
-            workspace=workspace,
-            finetune_dir=workspace,
-            _rest=rest,
-        )
-        fill = getattr(plugin, "fill_defaults", None)
-        if callable(fill):
-            args = fill(known.command, args, rest)
+    if platform_generic:
+        from astrarl.rlvr_hooks import parse_args as _rlvr_parse
 
-    args.use_case = known.use_case
+        args = _rlvr_parse(rest)
+    else:
+        plugin = load_use_case(known.use_case)
+        parse = getattr(plugin, "parse_args", None)
+        if callable(parse):
+            args = parse(known.command, rest)
+        else:
+            args = argparse.Namespace(
+                command=known.command,
+                use_case=known.use_case,
+                workspace=workspace,
+                finetune_dir=workspace,
+                _rest=rest,
+            )
+            fill = getattr(plugin, "fill_defaults", None)
+            if callable(fill):
+                args = fill(known.command, args, rest)
+
+    args.use_case = use_case
     args.workspace = workspace
     if not getattr(args, "finetune_dir", None):
         args.finetune_dir = workspace
