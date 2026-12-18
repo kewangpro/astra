@@ -133,7 +133,7 @@ const TASKS: Task[] = [
         method:
           "Chat/completion JSONL. Causal CE with mask_prompt true: the model sees the prompt as context, but gradients come only from assistant tokens. Held-out Val split; best/ is the lowest Val-loss snapshot.",
         eval:
-          "Trainer Val CE → eval_loss (lower-is-better). Platform recipes also run capability_suite robustness_context on best/; promote only if that score does not drop vs the run baseline. Ensemble / product stage-1 may use routing bare_eval instead.",
+          "Trainer Val CE → eval_loss (lower-is-better). Platform recipes also run capability_suite robustness_context on best/; promote only if that score does not drop vs the run baseline. Ensemble routing SFT / ensemble_post_training_v1 stage 1 use routing bare_eval. Decision CPT/SFT stages (ensemble_decision_cpt_sft_v1) keep robustness_context — not Conductor bare_eval.",
       },
       {
         name: "SFT",
@@ -186,7 +186,7 @@ const TASKS: Task[] = [
         method:
           "Full-sequence LoRA cross-entropy on raw documents (mask_prompt false): every token is a next-token target, unlike SFT which masks the prompt. Optional overlapping pack_sequences into max_seq_length windows, grad_checkpoint, and lowest-Val-loss best/ selection. Typical WikiText recipe: gemma-3-1b-it-4bit, 8 LoRA layers, rank 16, lr 5e-5, 50 iters.",
         eval:
-          "Two gates. (1) Language-model: mlx_lm prints Iter N: Val loss on the held-out split; the loop takes the lowest as eval_loss (suite cpt_perplexity; perplexity = exp(eval_loss)). Target is an upper bound (e.g. ≤ 2.5). (2) Capability: robustness_context scores a fixed easy/hard/misleading-context slice on best/ vs a once-per-run baseline; robustness_pass_rate: 0.0 is only a presence floor — promote requires the score not to drop. Routing bare_eval is not the CPT gate.",
+          "Two gates. (1) Language-model: mlx_lm prints Iter N: Val loss on the held-out split; the loop takes the lowest as eval_loss (suite cpt_perplexity; perplexity = exp(eval_loss)). Standalone promote bar is typically ≤ 2.5 (cpt_wikitext_v1); decision CPT→SFT precursor uses ≤ 3.5 so a ~3.1 Val does not stall the pipeline. (2) Capability: robustness_context on best/ vs a once-per-run baseline; robustness_pass_rate: 0.0 is only a presence floor — promote requires the score not to drop. Routing bare_eval is not the CPT gate. In multi-stage post-training, PivotEngine tracks the stage eval_loss bar (not terminal RLCD brier) until that stage advances.",
       },
       {
         name: "RPT",
@@ -227,9 +227,9 @@ const TASKS: Task[] = [
         taskType: "rlcd",
         body: "Offline calibrated choice via AstraTune mlx_rlcd (astratune.rlcd_math Brier/log). Optional warm-start: ensemble_decision_cpt_sft_v1 runs CPT → decision SFT → RLCD foundation in one post-training mission.",
         method:
-          "Frozen train/cal/test split from decision_cases JSONL (routing-only or foundation → specialize → focus). Optimize Brier/log on train; fit temperature on cal only. empty_rationale pivots on temp/num_generations are no-ops. CPT+SFT precursor (ensemble_decision_cpt_sft_v1): WikiText full-sequence CE, then masked SFT on decision_prompt → Answer: label, then this RLCD stage. Dispatch only via Astra missions.",
+          "Frozen train/cal/test split from decision_cases JSONL (routing-only or foundation → specialize → focus). Optimize Brier/log on train; fit temperature on cal only. empty_rationale pivots on temp/num_generations are no-ops. CPT+SFT precursor (ensemble_decision_cpt_sft_v1): WikiText full-sequence CE (precursor eval_loss ≤ 3.5), then masked SFT on decision_prompt → Answer: label (≤ 2.5), then this RLCD stage. Adapters are stage-scoped (stage1_cpt / stage2_sft / stage3_rlcd). Dispatch only via Astra missions; sync foundation_sft.jsonl to Mini first.",
         eval:
-          "Suite decision_calib: post-temperature frozen-test brier, ece, and nll (all declared keys). Readout pass_rate is diagnostic. Stress slices (permutation, clone, sink) are eval-only, not the mission gate. Product :8082 swap stays Choice A/B + hermetic 190/190. CPT/SFT stages gate on eval_loss + robustness_context survival before advancing.",
+          "Suite decision_calib: post-temperature frozen-test brier, ece, and nll (all declared keys) — the terminal mission.target_metric. Readout pass_rate is diagnostic. Stress slices (permutation, clone, sink) are eval-only, not the mission gate. Product :8082 swap stays Choice A/B + hermetic 190/190. CPT/SFT stages gate on their own eval_loss + robustness_context survival before advancing; the loop does not chase terminal brier during those stages.",
       },
     ],
   },

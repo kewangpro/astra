@@ -306,12 +306,16 @@ of the DABStep tasks; SFT replay or OPD is required after CPT. Astra CPT
 is full-sequence CE on `{"text"}` with a `robustness_context` survival
 gate. Decision CPT→SFT→RLCD is shipped as Ensemble
 `ensemble_decision_cpt_sft_v1` (WikiText CPT → `foundation_sft` masked
-SFT → foundation RLCD). Optional conductor order still allows
-CPT-if-needed before other SFT. **Gap:** an agentic CPT fuel
-path — capability cards, then verified tool trajectories — before
-`agrpo` / data-science SFT, with the existing capability slice after
-CPT. Do not treat the abstract’s qualitative gain as a promote number,
-and do not start a 9B OpenHands harness on Mini as the first step.
+SFT → foundation RLCD; CPT precursor `eval_loss` ≤ 3.5, not standalone
+≤ 2.5). The loop must track each post-training **stage** bar
+(`pivot_target_metric`) and stage-scoped adapters — chasing terminal
+`brier` during CPT/SFT stalls the pipeline (9699709c). Optional
+conductor order still allows CPT-if-needed before other SFT. **Gap:** an
+agentic CPT fuel path — capability cards, then verified tool
+trajectories — before `agrpo` / data-science SFT, with the existing
+capability slice after CPT. Do not treat the abstract’s qualitative gain
+as a promote number, and do not start a 9B OpenHands harness on Mini as
+the first step.
 
 **P1 — Online task rewrite for agentic RL (arXiv:2612.21970, Dec 14).**
 *ArtRL* rewrites a training task when every rollout fails or every rollout

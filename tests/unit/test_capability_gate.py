@@ -5,7 +5,11 @@ from pathlib import Path
 
 import yaml
 
-from backend.loop.state_machine import LoopStateMachine, capability_survived
+from backend.loop.state_machine import (
+    LoopStateMachine,
+    capability_survived,
+    pivot_target_metric,
+)
 from backend.services.manifest_generator import generate_manifest
 
 
@@ -73,3 +77,44 @@ def test_ensemble_sft_uses_routing_capability():
             {"recipe": "decision_foundation_sft_v1"},
         ],
     }) is False
+
+
+def test_pivot_target_metric_uses_stage_eval_loss_not_terminal_brier():
+    """CPT/SFT stages must track eval_loss; terminal RLCD brier is stage 3 only."""
+    terminal = {"brier": 0.77, "ece": 1.0, "nll": 20.0}
+    plan = {
+        "task_type": "post-training",
+        "stage_index": 0,
+        "active_task_type": "cpt",
+        "stages": [
+            {"task": "cpt", "target_metric": {"eval_loss": 3.5, "robustness_pass_rate": 0.0}},
+            {"task": "sft", "target_metric": {"eval_loss": 2.5, "robustness_pass_rate": 0.0}},
+            {"task": "rlcd", "target_metric": {"brier": 0.77, "ece": 1.0, "nll": 20.0}},
+        ],
+    }
+    assert pivot_target_metric(terminal, plan) == {"eval_loss": 3.5}
+    plan["stage_index"] = 1
+    plan["active_task_type"] = "sft"
+    assert pivot_target_metric(terminal, plan) == {"eval_loss": 2.5}
+    plan["stage_index"] = 2
+    plan["active_task_type"] = "rlcd"
+    assert pivot_target_metric(terminal, plan) == {
+        "brier": 0.77, "ece": 1.0, "nll": 20.0,
+    }
+    # Non-post-training keeps mission target.
+    assert pivot_target_metric(terminal, {"task_type": "rlcd"}) == terminal
+
+
+def test_robustness_capability_uses_stage_scoped_adapter_path():
+    src = Path("backend/loop/state_machine.py").read_text()
+    assert "finetune_checkpoint_dir_relative" in src
+    assert "stage-scoped" in src or "stage1_cpt" in src
+
+
+def test_post_training_rlcd_stage_uses_rlcd_calib_not_bare_eval():
+    src = Path("backend/loop/state_machine.py").read_text()
+    anchor = 'elif _mission_task_type_for_eval == "post-training":'
+    idx = src.index(anchor)
+    block = src[idx : idx + 1200]
+    assert 'elif active_t == "rlcd":' in block
+    assert "self._rlcd_calib_from_log(mission_id)" in block

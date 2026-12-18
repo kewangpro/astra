@@ -2923,7 +2923,9 @@ _FINETUNE_PIVOT_RANGES_BY_TASK = {
     # there are no numerical hyperparameters to tune via pivot.
     "prompt":  {},
     "sft":     {"learning_rate": (1e-5, 5e-4), "iters": (50, 300)},
-    "cpt":     {"learning_rate": (1e-5, 5e-4), "iters": (50, 500)},
+    # Keep CPT lr near recipe defaults (5e-5). Wider range caused Val nan /
+    # divergence on decision CPT→SFT (mission 65635057 pivots to 3e-4–5e-4).
+    "cpt":     {"learning_rate": (2e-5, 1e-4), "iters": (50, 150)},
     "rpt":     {"temp": (0.7, 1.2), "num_generations": (2, 8), "dynamic_sample_retries": (1, 4)},
     # embed/rerank/hstu: recipe-locked external trainers — no pivot levers.
     "embed":   {},

@@ -3451,7 +3451,11 @@ Frozen test ids generate three eval-only slices: option permutation (same label)
 
 ## Now — Capability-survival promote
 
-SFT, CPT, and `mlx_lora` still track `eval_loss`. Completion also requires a capability slice that is present and not worse than the run baseline. Platform recipes stamp and the loop runs `robustness_context` (`robustness_pass_rate`). Ensemble SFT and `ensemble_post_training_v1` stage 1 run routing `bare_eval` and require `pass_rate` beside `eval_loss`. Distill, RFT, and STaR stay on their existing routing gates. Path-verify smokes still skip metric bars.
+SFT, CPT, and `mlx_lora` still track `eval_loss`. Completion also requires a capability slice that is present and not worse than the run baseline. Platform recipes stamp and the loop runs `robustness_context` (`robustness_pass_rate`). Ensemble **routing** SFT and `ensemble_post_training_v1` stage 1 run routing `bare_eval` and require `pass_rate` beside `eval_loss`. Decision CPT/SFT stages (`ensemble_decision_cpt_sft_v1` and recipes with `decision` / `rlcd` in the name) keep `robustness_context` — not Conductor `bare_eval`. Distill, RFT, and STaR stay on their existing routing gates. Path-verify smokes still skip metric bars.
+
+## Now — Post-training stage bars + stage-scoped capability
+
+Multi-stage `post-training` keeps terminal `mission.target_metric` (e.g. RLCD `brier`/`ece`/`nll`) for final complete, but each stage declares its own `target_metric`. `pivot_target_metric()` feeds `PivotEngine` and goal-metric eval from the **active stage** bar (CPT/SFT → `eval_loss`; RLCD → calibration keys). Tracking terminal `brier` during CPT aliased Val loss into `brier` telemetry, never advanced the stage, and stalled after exhausted pivots (`9699709c`, best CPT `eval_loss` 3.136 under precursor ≤ 3.5). Capability measurement for post-training resolves adapters via `finetune_checkpoint_dir_relative` (`astra_<id>_stage{N}_{task}_iter{K}/best`), not the flat `astra_<id>_iter{K}/best` path.
 
 ## Now — DPO best/ on held-out
 

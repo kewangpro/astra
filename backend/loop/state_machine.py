@@ -37,6 +37,7 @@ from backend.agent.code_generator import (
     canonicalize_algorithm,
     default_sb3_hyperparameters,
     finetune_checkpoint_dir,
+    finetune_checkpoint_dir_relative,
     _load_recipe_for_env,
     _recipe_hyperparameters_for,
     _strip_foreign_hp_keys,
@@ -471,6 +472,43 @@ def capability_survived(current: Optional[float], baseline: Optional[float]) -> 
     return float(current) + 1e-9 >= float(baseline)
 
 
+# Capability-only keys declared beside the training goal on SFT/CPT stages.
+# PivotEngine / goal-metric eval must not treat these as the primary target —
+# real incident: ensemble_decision_cpt_sft_v1 mission 9699709c tracked terminal
+# ``brier`` during stage-1 CPT (mission.target_metric) while the stage bar was
+# ``eval_loss ≤ 3.5``, aliased Val loss into brier telemetry, never advanced,
+# and stalled after 30 flat pivots at best=3.136.
+_CAPABILITY_ONLY_METRICS = frozenset({"robustness_pass_rate"})
+
+
+def pivot_target_metric(mission_target: Optional[dict], plan: Optional[dict]) -> dict:
+    """Goal metric dict for PivotEngine / eval — stage bar on post-training.
+
+    Post-training missions keep terminal gates on ``mission.target_metric``
+    (e.g. RLCD brier/ece/nll) but intermediate stages declare their own
+    ``target_metric``. The loop must optimize the *active stage* bar; otherwise
+    CPT/SFT never meet a terminal calibration target they are not producing.
+    """
+    plan = plan or {}
+    stages = plan.get("stages") or []
+    if plan.get("task_type") == "post-training" and stages:
+        idx = plan.get("stage_index", 0)
+        if isinstance(idx, int) and 0 <= idx < len(stages) and isinstance(stages[idx], dict):
+            stage_tm = dict(stages[idx].get("target_metric") or {})
+            active = plan.get("active_task_type") or stages[idx].get("task") or ""
+            if active in ("sft", "cpt", "mlx_lora"):
+                if "eval_loss" in stage_tm:
+                    return {"eval_loss": stage_tm["eval_loss"]}
+                filtered = {
+                    k: v for k, v in stage_tm.items() if k not in _CAPABILITY_ONLY_METRICS
+                }
+                if filtered:
+                    return filtered
+            if stage_tm:
+                return stage_tm
+    return dict(mission_target or {})
+
+
 def parse_rlcd_calib_log(text: str) -> dict:
     """Pick mission metrics from the post-T test block when present.
 
@@ -664,13 +702,14 @@ class LoopStateMachine:
         # own progress. Restored from DB here so restarts don't lose prior chaining.
         _last_checkpoint_path = mission.last_checkpoint_path
 
-        pivot_engine = PivotEngine(mission.target_metric)
-        metric_name_for_history = next(iter(mission.target_metric), None) if mission.target_metric else None
+        _pivot_tm = pivot_target_metric(mission.target_metric, mission.current_plan)
+        pivot_engine = PivotEngine(_pivot_tm)
+        metric_name_for_history = next(iter(_pivot_tm), None) if _pivot_tm else None
         # Seed pivot engine with the persisted best so restarts don't lose history
         persisted_best = self._load_persisted_best(mission_id, mission)
         if persisted_best is not None:
             seed_iter = mission.best_metric_iteration if mission.best_metric_iteration is not None else -1
-            pivot_engine.record(seed_iter, {next(iter(mission.target_metric), "metric"): persisted_best})
+            pivot_engine.record(seed_iter, {metric_name_for_history or "metric": persisted_best})
             logger.info(
                 "LoopStateMachine: seeded pivot engine with persisted best=%.2f at iter=%d",
                 persisted_best, seed_iter,
@@ -702,7 +741,9 @@ class LoopStateMachine:
             )
         # Replay per-iteration goal metric history from telemetry so needs_pivot()
         # has full context immediately rather than waiting for PLATEAU_WINDOW fresh iters.
-        metric_name_for_history = next(iter(mission.target_metric), None)
+        metric_name_for_history = next(
+            iter(pivot_target_metric(mission.target_metric, mission.current_plan)), None
+        )
         if metric_name_for_history:
             history_entries = self._load_goal_metric_history(mission_id, metric_name_for_history)
             if history_entries:
@@ -1310,7 +1351,11 @@ class LoopStateMachine:
                 # For non-mean_reward goal metrics: run dedicated eval episodes if the
                 # benchmark didn't supply the value, then always write to telemetry so the
                 # MetricGap sparkline receives it.
-                metric_name = next(iter(mission.target_metric), None)
+                # Post-training: use the active stage bar (eval_loss on CPT/SFT), not
+                # the terminal mission.target_metric (brier/ece/nll on RLCD).
+                metric_name = next(
+                    iter(pivot_target_metric(mission.target_metric, plan)), None
+                )
                 # dpo/grpo baseline-floor bookkeeping (see the floor block below).
                 # Bound here so the checkpoint-chaining guard can read them
                 # regardless of which eval branch ran.
@@ -1474,6 +1519,13 @@ class LoopStateMachine:
                                         goal_val = self._mlx_val_loss_from_log(mission_id)
                                     if goal_val is not None:
                                         current_metrics["eval_loss"] = goal_val
+                                elif active_t == "rlcd":
+                                    # Post-training RLCD stage uses trainer post-T
+                                    # Brier / ECE / NLL from sandbox.log, not routing bare_eval.
+                                    calib = self._rlcd_calib_from_log(mission_id)
+                                    for _ck, _cv in calib.items():
+                                        current_metrics[_ck] = _cv
+                                    goal_val = calib.get(metric_name) if metric_name else calib.get("brier")
                                 else:
                                     goal_val = await asyncio.to_thread(
                                         self._run_bare_eval, mission_id, plan, current_iteration
@@ -1725,7 +1777,9 @@ class LoopStateMachine:
                 # then showed iter1 at 51/54 and iter2 at 48/54. Keep the
                 # checkpoint that first set the best.
                 active_t = plan.get("active_task_type") if plan.get("task_type") == "post-training" else plan.get("task_type")
-                _chain_metric = next(iter(mission.target_metric), "") if mission.target_metric else ""
+                _chain_metric = next(
+                    iter(pivot_target_metric(mission.target_metric, plan)), ""
+                )
                 _chain_lower = metric_is_lower_better(_chain_metric)
                 _chain_improved = (
                     _raw_goal_val is not None
@@ -1920,8 +1974,10 @@ class LoopStateMachine:
                             self._terminate_sandbox(mission_id, f"stage_{stage_index+1}_complete")
 
                             # Reset pivot engine for fresh search in the next stage
-                            next_tm = next_stage.get("target_metric") or mission.target_metric
-                            pivot_engine = PivotEngine(next_tm)
+                            # (stage bar, not terminal mission.target_metric).
+                            pivot_engine = PivotEngine(
+                                pivot_target_metric(mission.target_metric, plan)
+                            )
 
                             # Regenerate requirement manifest for the next stage
                             manifest = generate_manifest(
@@ -2655,7 +2711,9 @@ class LoopStateMachine:
     def _load_persisted_best(self, mission_id: str, mission) -> Optional[float]:
         """Return the best known metric from all available sources (min for loss, max for score)."""
         candidates = []
-        metric_name = next(iter(mission.target_metric), None) if mission.target_metric else None
+        metric_name = next(
+            iter(pivot_target_metric(mission.target_metric, mission.current_plan)), None
+        )
         is_loss = bool(metric_name and metric_is_lower_better(metric_name))
         # best_score.txt is written by the training callback and always stores mean_reward.
         # Only use it when the target metric IS mean_reward; otherwise it would corrupt
@@ -4809,7 +4867,23 @@ class LoopStateMachine:
                 or hp.get("resume_adapter")
             )
         else:
-            adapter = f"adapters/astra_{mission_id[:8]}_iter{current_iteration}/best"
+            # Post-training adapters are stage-scoped
+            # (astra_<id>_stage1_cpt_iterN/best), not astra_<id>_iterN/best.
+            # Using the flat path made robustness always miss → capability gate
+            # never passed → CPT stages with eval_loss already under the
+            # precursor bar never advanced (9699709c).
+            if (plan or {}).get("task_type") == "post-training" or (plan or {}).get("stages"):
+                stage_idx = int((plan or {}).get("stage_index") or 0)
+                active_t = str(
+                    (plan or {}).get("active_task_type")
+                    or ((plan or {}).get("stages") or [{}])[stage_idx].get("task")
+                    or "sft"
+                )
+                adapter = finetune_checkpoint_dir_relative(
+                    mission_id, current_iteration, stage_idx, active_t,
+                )
+            else:
+                adapter = f"adapters/astra_{mission_id[:8]}_iter{current_iteration}/best"
             finetune_dir = str(hp.get("finetune_dir") or "")
             if finetune_dir:
                 adapter = self._resolve_adapter_or_bare(

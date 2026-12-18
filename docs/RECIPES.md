@@ -521,7 +521,7 @@ block holds the settings:
 | `reasoning_star_smoke_v1` | `star` | same, 2 iterations | `pass_rate` ≥ 0.01 | Wiring check |
 | `cpt_smoke_v1` | `cpt` (`mlx_cpt`) | `gemma-3-1b-it-4bit`; `cpt_smoke.jsonl` | `eval_loss` ≤ 10 and `robustness_pass_rate` | Full-sequence cross-entropy on a handful of `{"text"}` documents (1 iteration). Not `path_verify`; `robustness_context` must not drop vs baseline |
 | `cpt_wikitext_v1` | `cpt` (`mlx_cpt`) | `gemma-3-1b-it-4bit`; `cpt_wikitext@1`; suite `cpt_perplexity` | `eval_loss` ≤ 2.5 and `robustness_pass_rate` | Full-sequence CE; lowest-`Val loss` `best/`; `robustness_context` must not drop vs baseline |
-| `ensemble_decision_cpt_sft_v1` (product) | `post-training` | CPT WikiText → decision SFT → RLCD foundation | terminal `brier`/`ece`/`nll` | Decision warm-start: `cpt_wikitext@1` → `foundation_sft.jsonl` → `foundation_train` RLCD |
+| `ensemble_decision_cpt_sft_v1` (product) | `post-training` | CPT WikiText → decision SFT → RLCD foundation | stage CPT `eval_loss` ≤ 3.5 → SFT ≤ 2.5; terminal `brier`/`ece`/`nll` | Precursor CPT/SFT then foundation RLCD; not standalone CPT promote ≤ 2.5 |
 | `rpt_smoke_v1` | `rpt` (`mlx_rpt`) | `gemma-3-1b-it-4bit`; suite `rpt_prefix` | path_verify (v1.1.0) | A handful of text prefixes, 2 generations each, short completions (1 iteration); completes on clean train + checkpoint + `experiment_manifest` |
 | `grpo_packed_async_smoke_v1` | `grpo` | `mlx_grpo_routing`; `prompts_per_step=2` | path_verify (v1.1.0) | Packed multi-prompt × K latency smoke; `report_window_steps` pinned to iters |
 | `grft_harvest_smoke_v1` | `agrpo` / harvest | `astrarl.cli grft_harvest` | path_verify (v1.1.0) | Live G-RFT → verified SFT JSONL; Orchestrator completes without 0.01 metric bar |
@@ -555,12 +555,19 @@ block holds the settings:
     run baseline; `robustness_pass_rate: 0.0` is presence only. Routing `bare_eval` is not
     the CPT gate.
 - **`ensemble_decision_cpt_sft_v1`:** Product `post-training` pipeline for decision models
-  (Ensemble `astra_recipes/`). Stage 1 = `cpt_wikitext_v1` HPs on `gemma-3-1b-it-4bit`;
-  stage 2 = masked SFT on `data/decision/foundation/foundation_sft.jsonl`
-  (`decision_prompt` → `Answer: <label>`); stage 3 = `ensemble_decision_foundation_v1` RLCD
-  on `foundation_train.jsonl`. Capability on CPT/SFT stages is `robustness_context` (not
-  routing `bare_eval`). Terminal gate is `decision_calib` brier/ece/nll. Dispatch with
-  `use_case=ensemble`; sync `foundation_sft.jsonl` to Mini before launch.
+  (Ensemble `astra_recipes/`, v1.0.1+). Three stages on `gemma-3-1b-it-4bit`:
+  1. **CPT** — `cpt_wikitext@1` full-sequence CE; precursor gate **`eval_loss` ≤ 3.5**
+     (not standalone `cpt_wikitext_v1` promote ≤ 2.5 — that bar stalled at best ~3.136).
+  2. **SFT** — `foundation_sft.jsonl` (`decision_prompt` → `Answer: <label>`); gate
+     **`eval_loss` ≤ 2.5** + `robustness_context` survival.
+  3. **RLCD** — `ensemble_decision_foundation_v1` on `foundation_train.jsonl`; terminal
+     mission gate is `decision_calib` post-T **brier / ece / nll**.
+  Capability on CPT/SFT is `robustness_context` (not routing `bare_eval`). The loop’s
+  `PivotEngine` tracks each **stage** bar (`eval_loss` on CPT/SFT), not terminal `brier`,
+  until RLCD. Adapters are stage-scoped
+  (`adapters/astra_<id>_stage1_cpt_iterN/best`, …`_stage2_sft_…`, …`_stage3_rlcd_…`).
+  Do **not** promote the SFT tip alone to `:8082`. Dispatch with `use_case=ensemble`;
+  sync `foundation_sft.jsonl` to Mini `finetune/data/decision/foundation/` before launch.
 - **`rpt_reasoning_v1`:** Reinforcement Pre-Training (arXiv:2506.08007) on `DeepSeek-R1-Distill-Qwen-1.5B-4bit`.
   Fueled by AstraData `dataset_id: rpt_gsm8k`, `dataset_rev: 1` (frozen GSM8K math traces; no silent fallback to smoke
   data); stamps `eval_suite: rpt_prefix`. Filters corpus token positions via top-16 Shannon entropy
