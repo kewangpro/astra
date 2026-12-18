@@ -5,10 +5,24 @@ task_type: cpt
 learner_id: mlx_cpt
 domain: nlp
 description: >
-  Continued Pre-Training (CPT) on WikiText-2 raw articles via AstraData
-  dataset_id@rev (cpt_wikitext@1). Full-sequence LoRA cross-entropy
-  (mask_prompt false) with overlapping sequence chunking/packing, gradient
-  checkpointing, and lowest-Val-loss best/ checkpoint selection.
+  Continued pre-training on WikiText-2 raw articles via AstraData
+  dataset_id@rev (cpt_wikitext@1). Adapts the base LM to the corpus
+  distribution with full-sequence LoRA CE — not chat SFT.
+
+method: >
+  Full-sequence LoRA cross-entropy on raw {"text"} (mask_prompt false):
+  every token is a next-token target, unlike SFT which masks the prompt
+  and scores only the assistant completion. Overlapping pack_sequences
+  into max_seq_length windows, grad_checkpoint, 8 LoRA layers / rank 16 /
+  lr 5e-5 / 50 iters. best/ is the lowest Val-loss snapshot
+  (steps_per_eval 10).
+
+eval: >
+  Two promote gates. (1) Language-model: mlx_lm Val CE on the held-out
+  split → eval_loss (suite cpt_perplexity; perplexity = exp(eval_loss));
+  target ≤ 2.5 (lower-is-better). (2) Capability: robustness_context on
+  best/ vs a once-per-run baseline; robustness_pass_rate: 0.0 is presence
+  only — the score must not drop. Routing bare_eval is not the CPT gate.
 
 dataset_id: cpt_wikitext
 dataset_rev: 1

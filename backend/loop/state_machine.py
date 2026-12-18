@@ -4691,7 +4691,12 @@ class LoopStateMachine:
         return parse_rlcd_calib_log(text)
 
     def _ensemble_routing_capability(self, plan: dict) -> bool:
-        """Ensemble SFT uses routing bare_eval; platform SFT/CPT use robustness."""
+        """Ensemble routing SFT uses bare_eval; platform / decision CPT·SFT use robustness.
+
+        Decision recipes (``ensemble_decision_*``, ``decision_*``, RLCD) score
+        ``decision_prompt`` / Brier — not Conductor JSON — so they must not hit
+        routing bare_eval as the SFT/CPT capability gate.
+        """
         plan = plan or {}
         recipe = str(plan.get("recipe") or "")
         if plan.get("task_type") == "post-training" or plan.get("stages"):
@@ -4699,7 +4704,12 @@ class LoopStateMachine:
             idx = plan.get("stage_index", 0)
             if isinstance(idx, int) and 0 <= idx < len(stages) and isinstance(stages[idx], dict):
                 recipe = str(stages[idx].get("recipe") or recipe)
-        return recipe.startswith("ensemble_")
+        if not recipe.startswith("ensemble_"):
+            return False
+        low = recipe.lower()
+        if "decision" in low or "rlcd" in low:
+            return False
+        return True
 
     def _collect_capability_metrics(
         self,

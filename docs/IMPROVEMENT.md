@@ -304,8 +304,10 @@ MATH-500 **80.2%** vs base **80.8%**, HumanEval **43.9%** vs **47.6%**,
 GPQA-Diamond **72.2%** vs **75.8%**. CPT without replay solves **none**
 of the DABStep tasks; SFT replay or OPD is required after CPT. Astra CPT
 is full-sequence CE on `{"text"}` with a `robustness_context` survival
-gate, and the decision mix still skips CPT. Optional conductor order
-already allows CPT-if-needed before SFT. **Gap:** an agentic CPT fuel
+gate. Decision CPT→SFT→RLCD is shipped as Ensemble
+`ensemble_decision_cpt_sft_v1` (WikiText CPT → `foundation_sft` masked
+SFT → foundation RLCD). Optional conductor order still allows
+CPT-if-needed before other SFT. **Gap:** an agentic CPT fuel
 path — capability cards, then verified tool trajectories — before
 `agrpo` / data-science SFT, with the existing capability slice after
 CPT. Do not treat the abstract’s qualitative gain as a promote number,

@@ -56,3 +56,20 @@ def test_ensemble_sft_uses_routing_capability():
         "stage_index": 0,
         "stages": [{"recipe": "ensemble_sft_v1"}],
     }) is True
+    # Decision CPT/SFT must not hit routing bare_eval as the capability gate.
+    assert sm._ensemble_routing_capability({"recipe": "ensemble_decision_foundation_v1"}) is False
+    assert sm._ensemble_routing_capability({
+        "task_type": "post-training",
+        "recipe": "ensemble_decision_cpt_sft_v1",
+        "stage_index": 0,
+        "stages": [{"recipe": "cpt_wikitext_v1"}],
+    }) is False
+    assert sm._ensemble_routing_capability({
+        "task_type": "post-training",
+        "recipe": "ensemble_decision_cpt_sft_v1",
+        "stage_index": 1,
+        "stages": [
+            {"recipe": "cpt_wikitext_v1"},
+            {"recipe": "decision_foundation_sft_v1"},
+        ],
+    }) is False

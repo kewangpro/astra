@@ -21,6 +21,7 @@ Not every recipe uses every field.
 | Field | Meaning |
 |-------|---------|
 | `name`, `version`, `created_at`, `description` | Identity. The description records design intent and incident history. |
+| `method`, `eval` | Optional. Human-readable training method and promote/eval contract for the Recipes UI (Summary / Method / Eval). When omitted, the UI derives both from `task_type` (same shape as `/docs`). YAML wins field-by-field when present. Not read by the training loop. |
 | `task_type` | `rl`, `sft`, `mlx_lora`, `agrpo`, `star`, `cpt`, `rpt`, `hstu`, and so on. Selects the codegen and sandbox path. |
 | `env_id` | Gym environment id (RL recipes), for example `Snake-v0`. |
 | `algorithm` | `DQN`, `PPO`, `LOOKAHEAD_DQN`, and so on. A *named* recipe is only honoured when `env_id` and `algorithm` match the plan. |
@@ -520,6 +521,7 @@ block holds the settings:
 | `reasoning_star_smoke_v1` | `star` | same, 2 iterations | `pass_rate` ≥ 0.01 | Wiring check |
 | `cpt_smoke_v1` | `cpt` (`mlx_cpt`) | `gemma-3-1b-it-4bit`; `cpt_smoke.jsonl` | `eval_loss` ≤ 10 and `robustness_pass_rate` | Full-sequence cross-entropy on a handful of `{"text"}` documents (1 iteration). Not `path_verify`; `robustness_context` must not drop vs baseline |
 | `cpt_wikitext_v1` | `cpt` (`mlx_cpt`) | `gemma-3-1b-it-4bit`; `cpt_wikitext@1`; suite `cpt_perplexity` | `eval_loss` ≤ 2.5 and `robustness_pass_rate` | Full-sequence CE; lowest-`Val loss` `best/`; `robustness_context` must not drop vs baseline |
+| `ensemble_decision_cpt_sft_v1` (product) | `post-training` | CPT WikiText → decision SFT → RLCD foundation | terminal `brier`/`ece`/`nll` | Decision warm-start: `cpt_wikitext@1` → `foundation_sft.jsonl` → `foundation_train` RLCD |
 | `rpt_smoke_v1` | `rpt` (`mlx_rpt`) | `gemma-3-1b-it-4bit`; suite `rpt_prefix` | path_verify (v1.1.0) | A handful of text prefixes, 2 generations each, short completions (1 iteration); completes on clean train + checkpoint + `experiment_manifest` |
 | `grpo_packed_async_smoke_v1` | `grpo` | `mlx_grpo_routing`; `prompts_per_step=2` | path_verify (v1.1.0) | Packed multi-prompt × K latency smoke; `report_window_steps` pinned to iters |
 | `grft_harvest_smoke_v1` | `agrpo` / harvest | `astrarl.cli grft_harvest` | path_verify (v1.1.0) | Live G-RFT → verified SFT JSONL; Orchestrator completes without 0.01 metric bar |
@@ -541,9 +543,24 @@ block holds the settings:
   (`rationalize_temp` 0.8, via `rationalize_hint`). 40 iterations. Bind
   `use_case=demo_reasoning` at mission creation; it is a platform demo, not a product routing recipe.
 - **`cpt_wikitext_v1`:** Continued pre-training on WikiText-2 raw articles pinned via AstraData
-  (`dataset_id: cpt_wikitext`, `dataset_rev: 1`, `eval_suite: cpt_perplexity`). Runs full-sequence LoRA CE
-  (`mask_prompt: false`, 8 layers, rank 16, lr `5e-5`, 50 iters) with `--pack-sequences` and `--grad-checkpoint`,
-  selecting the lowest-`Val loss` snapshot every 10 steps for `best/`. Pivots may adjust `learning_rate` and `iters`.
+  (`dataset_id: cpt_wikitext`, `dataset_rev: 1`, `eval_suite: cpt_perplexity`,
+  `capability_suite: robustness_context`).
+  - **Method:** Full-sequence LoRA CE (`mask_prompt: false`) — every token is a next-token
+    target, unlike SFT which masks the prompt and scores only the assistant completion.
+    Overlapping `--pack-sequences` into `max_seq_length` 1024, `--grad-checkpoint`, 8 LoRA
+    layers / rank 16 / lr `5e-5` / 50 iters on `gemma-3-1b-it-4bit`. `best/` is the lowest
+    `Val loss` snapshot (`steps_per_eval` 10). Pivots may adjust `learning_rate` and `iters`.
+  - **Eval:** (1) Trainer Val CE → `eval_loss` ≤ 2.5 (suite `cpt_perplexity`;
+    `perplexity = exp(eval_loss)`). (2) `robustness_context` on `best/` must not drop vs the
+    run baseline; `robustness_pass_rate: 0.0` is presence only. Routing `bare_eval` is not
+    the CPT gate.
+- **`ensemble_decision_cpt_sft_v1`:** Product `post-training` pipeline for decision models
+  (Ensemble `astra_recipes/`). Stage 1 = `cpt_wikitext_v1` HPs on `gemma-3-1b-it-4bit`;
+  stage 2 = masked SFT on `data/decision/foundation/foundation_sft.jsonl`
+  (`decision_prompt` → `Answer: <label>`); stage 3 = `ensemble_decision_foundation_v1` RLCD
+  on `foundation_train.jsonl`. Capability on CPT/SFT stages is `robustness_context` (not
+  routing `bare_eval`). Terminal gate is `decision_calib` brier/ece/nll. Dispatch with
+  `use_case=ensemble`; sync `foundation_sft.jsonl` to Mini before launch.
 - **`rpt_reasoning_v1`:** Reinforcement Pre-Training (arXiv:2506.08007) on `DeepSeek-R1-Distill-Qwen-1.5B-4bit`.
   Fueled by AstraData `dataset_id: rpt_gsm8k`, `dataset_rev: 1` (frozen GSM8K math traces; no silent fallback to smoke
   data); stamps `eval_suite: rpt_prefix`. Filters corpus token positions via top-16 Shannon entropy
@@ -587,7 +604,7 @@ block holds the settings:
 
 ## 5. Adding a recipe
 
-1. Create `recipes/<name>.yaml` with the fields in §1. State the design intent and any incident history in `description`.
+1. Create `recipes/<name>.yaml` with the fields in §1. State the design intent and any incident history in `description`. For promote recipes, add optional `method` / `eval` so the Recipes card matches `/docs` wording; otherwise the UI fills both from `task_type`.
 2. If it should be the default for an environment, add it to `_ENV_RECIPE` in `backend/agent/code_generator.py`.
    Otherwise it is reached by name.
 3. For a custom trainer, set `trainer_type` and make sure the state machine and codegen have a branch for it. The

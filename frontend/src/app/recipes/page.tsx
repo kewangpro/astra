@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { api, Recipe, RecipeRecord } from "@/lib/api";
+import { getRecipeBrief } from "@/lib/recipeBrief";
 
 type SourceFilter = {
   platform: boolean;
@@ -207,6 +208,12 @@ export default function RecipesPage() {
       !q ||
       r.name.toLowerCase().includes(q) ||
       (r.description && r.description.toLowerCase().includes(q)) ||
+      (() => {
+        const b = getRecipeBrief(r);
+        return (
+          b.method.toLowerCase().includes(q) || b.eval.toLowerCase().includes(q)
+        );
+      })() ||
       (r.domain && r.domain.toLowerCase().includes(q));
 
     if (!matchesSearch) return false;
@@ -352,6 +359,7 @@ export default function RecipesPage() {
               dbMatch,
               r.description || ((r.content as any)?.description as string | undefined),
             );
+            const brief = getRecipeBrief(r);
 
             return (
               <div
@@ -378,9 +386,28 @@ export default function RecipesPage() {
                     </span>
                   </div>
 
-                  <p className="text-xs text-[#94a3b8] line-clamp-2 mb-4 leading-relaxed">
-                    {r.description || (r.content as any)?.description || "Standard reinforcement learning & optimization recipe."}
+                  <p className="text-xs text-[#94a3b8] line-clamp-3 mb-3 leading-relaxed">
+                    {brief.summary}
                   </p>
+
+                  <div className="space-y-2 mb-4">
+                    <div>
+                      <p className="text-[10px] tracking-widest uppercase text-[#64748b] mb-0.5">
+                        Method
+                      </p>
+                      <p className="text-[11px] text-[#94a3b8] line-clamp-3 leading-relaxed">
+                        {brief.method}
+                      </p>
+                    </div>
+                    <div>
+                      <p className="text-[10px] tracking-widest uppercase text-[#64748b] mb-0.5">
+                        Eval
+                      </p>
+                      <p className="text-[11px] text-[#94a3b8] line-clamp-3 leading-relaxed">
+                        {brief.eval}
+                      </p>
+                    </div>
+                  </div>
 
                   {/* Target metric pill */}
                   {targetStr && (
@@ -398,7 +425,7 @@ export default function RecipesPage() {
                       onClick={() => setSelectedRecipe(r)}
                       className="text-xs text-[#94a3b8] hover:text-[#e2e8f0] transition-colors"
                     >
-                      YAML
+                      Details
                     </button>
                     {dbMatch && (
                       <button
@@ -450,7 +477,7 @@ export default function RecipesPage() {
         </div>
       )}
 
-      {/* YAML / Details Modal */}
+      {/* Details / YAML Modal */}
       {selectedRecipe && (
         <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
           <div className="bg-[#1e293b] border border-[#334155] rounded-xl max-w-2xl w-full max-h-[85vh] flex flex-col shadow-2xl">
@@ -460,7 +487,7 @@ export default function RecipesPage() {
                   {selectedRecipe.name}
                 </h3>
                 <span className="text-[11px] text-[#64748b]">
-                  {selectedRecipe.filename}
+                  {selectedRecipe.filename} · {recipeAlgorithm(selectedRecipe)}
                 </span>
               </div>
               <button
@@ -471,10 +498,40 @@ export default function RecipesPage() {
               </button>
             </div>
 
-            <div className="p-4 overflow-y-auto flex-1 font-mono text-xs text-[#cbd5e1] bg-[#0f172a]/60">
-              <pre className="whitespace-pre-wrap">
-                {JSON.stringify(selectedRecipe.content, null, 2)}
-              </pre>
+            <div className="p-4 overflow-y-auto flex-1 space-y-4 bg-[#0f172a]/60">
+              {(() => {
+                const brief = getRecipeBrief(selectedRecipe);
+                return (
+                  <div className="space-y-3 text-xs text-[#94a3b8] leading-relaxed">
+                    <div>
+                      <p className="text-[10px] tracking-widest uppercase text-[#14b8a6] mb-1">
+                        Summary
+                      </p>
+                      <p className="text-[#cbd5e1]">{brief.summary}</p>
+                    </div>
+                    <div>
+                      <p className="text-[10px] tracking-widest uppercase text-[#14b8a6] mb-1">
+                        Method
+                      </p>
+                      <p>{brief.method}</p>
+                    </div>
+                    <div>
+                      <p className="text-[10px] tracking-widest uppercase text-[#14b8a6] mb-1">
+                        Eval
+                      </p>
+                      <p>{brief.eval}</p>
+                    </div>
+                  </div>
+                );
+              })()}
+              <div>
+                <p className="text-[10px] tracking-widest uppercase text-[#64748b] mb-2">
+                  Recipe YAML
+                </p>
+                <pre className="whitespace-pre-wrap font-mono text-xs text-[#cbd5e1] bg-[#0f172a] border border-[#334155] rounded-lg p-3">
+                  {JSON.stringify(selectedRecipe.content, null, 2)}
+                </pre>
+              </div>
             </div>
 
             <div className="p-4 border-t border-[#334155] flex items-center justify-between">
