@@ -14,25 +14,11 @@ import {
 import { useMissions } from "@/lib/hooks/useMissions";
 import type { Mission } from "@/lib/api";
 import { parseTs, fmtTs, formatRelativeTime, formatDuration } from "@/lib/date";
+import { TASK_TABS, recipeBelongsToTab } from "@/lib/recipeCategories";
 
-const TASK_TABS: { id: string; label: string; types?: string[] }[] = [
-  { id: "all", label: "All Completed" },
-  { id: "environment-rl", label: "Environment RL", types: ["rl"] },
-  { id: "reinforcement-fine-tuning", label: "Reinforcement fine-tuning", types: ["grpo", "dpo"] },
-  { id: "agentic-rl", label: "Agentic RL", types: ["agrpo"] },
-  {
-    id: "supervised-fine-tuning",
-    label: "Supervised fine-tuning",
-    types: ["sft", "mlx_lora", "distill", "rft", "star"],
-  },
-  { id: "continued-pre-training", label: "Continued pre-training", types: ["cpt", "rpt"] },
-  { id: "on-policy-distillation", label: "On-policy distillation", types: ["opd"] },
-  { id: "calibrated-decision", label: "Calibrated decision", types: ["rlcd"] },
-  { id: "prompt-edit", label: "Prompt edit", types: ["prompt"] },
-  { id: "classical-ml", label: "Classical ML", types: ["ml"] },
-  { id: "retrieval", label: "Retrieval", types: ["embed", "rerank"] },
-  { id: "generative-recommendation", label: "Generative recommendation", types: ["hstu"] },
-];
+const COMPLETED_TASK_TABS = TASK_TABS.map((t) =>
+  t.id === "all" ? { ...t, label: "All Completed" } : t,
+);
 
 function isLowerBetterMetric(key: string): boolean {
   const k = key.toLowerCase();
@@ -103,9 +89,11 @@ export default function CompletedMissionsPage() {
 
       if (!matchesSearch) return false;
 
-      if (activeTab === "all") return true;
-      const tab = TASK_TABS.find((t) => t.id === activeTab);
-      return !!tab?.types?.includes(taskTypeStr);
+      return recipeBelongsToTab(activeTab, {
+        taskType: m.task_type,
+        name: m.goal,
+        content: null,
+      });
     });
   }, [completedMissions, searchQuery, activeTab]);
 
@@ -232,7 +220,7 @@ export default function CompletedMissionsPage() {
       <div className="flex flex-col md:flex-row items-stretch md:items-center justify-between gap-4 bg-[#1e293b]/70 border border-[#334155] rounded-lg p-4">
         {/* Domain Tabs */}
         <div className="flex items-center gap-1.5 overflow-x-auto pb-1 md:pb-0">
-          {TASK_TABS.map((tab) => (
+          {COMPLETED_TASK_TABS.map((tab) => (
             <button
               key={tab.id}
               onClick={() => setActiveTab(tab.id)}

@@ -4,31 +4,13 @@ import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { api, Recipe, RecipeRecord } from "@/lib/api";
 import { getRecipeBrief } from "@/lib/recipeBrief";
+import { TASK_TABS, recipeBelongsToTab } from "@/lib/recipeCategories";
 
 type SourceFilter = {
   platform: boolean;
   /** Enabled product use_case keys from ASTRA_PRODUCT_RECIPES */
   products: Record<string, boolean>;
 };
-
-const TASK_TABS: { id: string; label: string; types?: string[] }[] = [
-  { id: "all", label: "All Recipes" },
-  { id: "environment-rl", label: "Environment RL", types: ["rl"] },
-  { id: "reinforcement-fine-tuning", label: "Reinforcement fine-tuning", types: ["grpo", "dpo"] },
-  { id: "agentic-rl", label: "Agentic RL", types: ["agrpo"] },
-  {
-    id: "supervised-fine-tuning",
-    label: "Supervised fine-tuning",
-    types: ["sft", "mlx_lora", "distill", "rft", "star"],
-  },
-  { id: "continued-pre-training", label: "Continued pre-training", types: ["cpt", "rpt"] },
-  { id: "on-policy-distillation", label: "On-policy distillation", types: ["opd"] },
-  { id: "calibrated-decision", label: "Calibrated decision", types: ["rlcd"] },
-  { id: "prompt-edit", label: "Prompt edit", types: ["prompt"] },
-  { id: "classical-ml", label: "Classical ML", types: ["ml"] },
-  { id: "retrieval", label: "Retrieval", types: ["embed", "rerank"] },
-  { id: "generative-recommendation", label: "Generative recommendation", types: ["hstu"] },
-];
 
 function recipeAlgorithm(r: Recipe): string {
   const content = (r.content || {}) as Record<string, unknown>;
@@ -226,10 +208,11 @@ export default function RecipesPage() {
       return false;
     }
 
-    if (activeTab === "all") return true;
-    const taskType = String(r.content?.task_type ?? "").toLowerCase();
-    const tab = TASK_TABS.find((t) => t.id === activeTab);
-    return !!tab?.types?.includes(taskType);
+    return recipeBelongsToTab(activeTab, {
+      taskType: String(r.content?.task_type ?? ""),
+      name: r.name,
+      content: (r.content || {}) as Record<string, unknown>,
+    });
   });
 
   return (
