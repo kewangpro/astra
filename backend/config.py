@@ -31,7 +31,7 @@ class Settings(BaseSettings):
     # Lead agent (planning / pivots) — MLX on local MacBook
     lead_provider: Literal["ollama", "mlx", "mock"] = "mlx"
     lead_model: str = "mlx-community/Meta-Llama-3.1-8B-Instruct-4bit"
-    ollama_base_url: str = "http://mac-mini.local:11434"
+    ollama_base_url: str = "http://mac-mini-64.local:11434"
 
     # Code / error-fix agent — MLX on local MacBook
     code_provider: Literal["mlx", "ollama", "mock"] = "mlx"

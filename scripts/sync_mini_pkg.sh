@@ -5,12 +5,12 @@
 #
 # Usage:
 #   ./scripts/sync_mini_pkg.sh
-#   ASTRA_SANDBOX_HOST=mac-mini.local ./scripts/sync_mini_pkg.sh
+#   ASTRA_SANDBOX_HOST=mac-mini-64.local ./scripts/sync_mini_pkg.sh
 #   ENSEMBLE_FINETUNE_SRC=/path/to/ensemble/finetune ./scripts/sync_mini_pkg.sh
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-MINI_HOST="${ASTRA_SANDBOX_HOST:-mac-mini.local}"
+MINI_HOST="${ASTRA_SANDBOX_HOST:-mac-mini-64.local}"
 MINI_PKG_ROOT="${ASTRA_PKG_ROOT:-/Users/kewang/astra-pkg}"
 MINI_FINETUNE_DIR="${ASTRA_FINETUNE_DIR:-/Users/kewang/finetune}"
 MINI_PYTHON="${ASTRA_SANDBOX_PYTHON:-/Users/kewang/finetune-env/bin/python}"

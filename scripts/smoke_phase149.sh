@@ -9,13 +9,13 @@
 # Usage:
 #   ./scripts/smoke_phase149.sh
 #   API=http://127.0.0.1:8200 SKIP_RPT=1 ./scripts/smoke_phase149.sh
-#   RUN_GRFT_CLI=1 ASTRA_SANDBOX_HOST=mac-mini.local ./scripts/smoke_phase149.sh
+#   RUN_GRFT_CLI=1 ASTRA_SANDBOX_HOST=mac-mini-64.local ./scripts/smoke_phase149.sh
 set -euo pipefail
 
 API="${API:-http://127.0.0.1:8200}"
 POLL_S="${POLL_S:-20}"
 MAX_POLLS="${MAX_POLLS:-90}"
-MINI_HOST="${ASTRA_SANDBOX_HOST:-mac-mini.local}"
+MINI_HOST="${ASTRA_SANDBOX_HOST:-mac-mini-64.local}"
 MINI_PYTHON="${ASTRA_SANDBOX_PYTHON:-/Users/kewang/finetune-env/bin/python}"
 SKIP_RPT="${SKIP_RPT:-0}"
 RUN_GRFT_CLI="${RUN_GRFT_CLI:-0}"
