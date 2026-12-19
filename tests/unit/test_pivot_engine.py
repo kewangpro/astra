@@ -675,3 +675,27 @@ def test_record_with_none_metric_does_not_raise():
     engine.record(1, {"pass_rate": None})
     assert engine.best_metric_value() == 0.75
 
+
+def test_consecutive_unscored_iters_counts_trailing_none_and_resets_on_score():
+    from backend.loop.pivots import MAX_CONSECUTIVE_UNSCORED_ITERS
+
+    engine = PivotEngine({"accuracy": 0.9})
+    assert engine.consecutive_unscored_iters() == 0
+    for i in range(MAX_CONSECUTIVE_UNSCORED_ITERS):
+        engine.record(i, {})
+    assert engine.consecutive_unscored_iters() == MAX_CONSECUTIVE_UNSCORED_ITERS
+
+    # Duplicate records for the same iteration do not double-count
+    engine.record(MAX_CONSECUTIVE_UNSCORED_ITERS - 1, {"accuracy": None})
+    assert engine.consecutive_unscored_iters() == MAX_CONSECUTIVE_UNSCORED_ITERS
+
+    # Any valid score resets the trailing count to 0
+    engine.record(MAX_CONSECUTIVE_UNSCORED_ITERS, {"accuracy": 0.95})
+    assert engine.consecutive_unscored_iters() == 0
+
+    # Trailing unscored iterations after a valid score are counted cleanly
+    engine.record(MAX_CONSECUTIVE_UNSCORED_ITERS + 1, {})
+    engine.record(MAX_CONSECUTIVE_UNSCORED_ITERS + 2, {"loss": 0.1})
+    assert engine.consecutive_unscored_iters() == 2
+
+

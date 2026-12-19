@@ -57,6 +57,10 @@ STALL_ITERS_WITHOUT_BEST = 30
 # escalation has reached reward-shaping level, stall after fewer flat goal
 # evals instead of climbing to FORCE_NOVEL + STALL_ITERS_WITHOUT_BEST.
 LOCKED_STALL_ITERS_WITHOUT_BEST = 10
+# Real incident: mission d2c7429c (tabular iris) ran 903 iterations overnight
+# with score=None because both needs_pivot() and is_converged() ignore None
+# entries. Stop after this many consecutive unscored iterations.
+MAX_CONSECUTIVE_UNSCORED_ITERS = 5
 
 # After an arch/algo pivot, if the new config's best is still this much below
 # the pre-pivot best after PLATEAU_WINDOW iters, revert to the old checkpoint.
@@ -345,6 +349,19 @@ class PivotEngine:
             and self._resolve_metric(self._metric_name, h) is not None
         }
         return len(later)
+
+    def consecutive_unscored_iters(self) -> int:
+        """Count trailing distinct iterations where the target metric was missing (None)."""
+        if not self._metric_name:
+            return 0
+        seen: set[int] = set()
+        for entry in reversed(self._history):
+            if self._resolve_metric(self._metric_name, entry) is not None:
+                break
+            it = entry.get("iteration")
+            if it is not None:
+                seen.add(it)
+        return len(seen)
 
     def is_converged(self, algorithm_locked: bool = False) -> bool:
         """True when the search has run out of moves.

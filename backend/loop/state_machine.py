@@ -47,7 +47,7 @@ from backend.agent.model_manager import ModelManager
 from backend.sandbox.manager import SandboxManager, _FINETUNE_REMOTE_TASK_TYPES
 from backend.evaluator.specialist import SpecialistEvaluator
 from backend.evaluator.manifest_evaluator import ManifestEvaluator
-from backend.loop.pivots import PivotEngine
+from backend.loop.pivots import MAX_CONSECUTIVE_UNSCORED_ITERS, PivotEngine
 from backend.models.manifest import RequirementManifest
 from backend.agent.critic_agent import CriticAgent, MAX_REVISIONS as CRITIC_MAX_REVISIONS
 from backend.services.manifest_generator import (
@@ -1337,6 +1337,10 @@ class LoopStateMachine:
                     for hk in ("hr_at_10", "ndcg_at_10", "train_loss", "loss"):
                         if hk in sandbox_metrics:
                             current_metrics[hk] = sandbox_metrics[hk]
+                _eval_tt = (plan.get("task_type") or mission.task_type or "").lower()
+                if _eval_tt in ("ml", "tabular", "classification", "regression", "vision", "nlp"):
+                    for _mk, _mv in sandbox_metrics.items():
+                        current_metrics.setdefault(_mk, _mv)
                 if plan.get("task_type") in _FINETUNE_REMOTE_TASK_TYPES:
                     getattr(self, "_live_mean_reward_step", {}).pop(mission_id, None)
                     _live_mr = getattr(self, "_live_mean_reward_best", {}).pop(mission_id, None)
@@ -2123,6 +2127,37 @@ class LoopStateMachine:
                     self._terminate_sandbox(mission_id, "convergence stall")
                     return
 
+                _unscored_iters = pivot_engine.consecutive_unscored_iters()
+                _is_pv = bool(
+                    (plan or {}).get("path_verify")
+                    or ((plan or {}).get("hyperparameters") or {}).get("path_verify")
+                )
+                if (
+                    not _is_pv
+                    and mission.target_metric
+                    and _unscored_iters >= MAX_CONSECUTIVE_UNSCORED_ITERS
+                ):
+                    _um = next(iter(pivot_target_metric(mission.target_metric, plan)), "")
+                    logger.warning(
+                        "LoopStateMachine: mission=%s stalled — %d consecutive iterations "
+                        "produced no value for target metric '%s'; stopping",
+                        mission_id, _unscored_iters, _um,
+                    )
+                    await emit_status(
+                        mission_id,
+                        f"Stalled — {_unscored_iters} consecutive iterations produced no '{_um}' metric",
+                        event_type="warn", value="no_eval_metric", iteration=current_iteration,
+                    )
+                    await self._transition(
+                        mission_id, MissionStatus.STALLED,
+                        error_log=(
+                            f"no_eval_metric: {_unscored_iters} consecutive iterations "
+                            f"produced no value for target metric '{_um}'"
+                        ),
+                    )
+                    self._terminate_sandbox(mission_id, "no_eval_metric stall")
+                    return
+
                 # ── MISSION STATE (Step 7.5) ──────────────────────────────
                 mission_state.update(
                     mission_id,
@@ -2712,7 +2747,7 @@ class LoopStateMachine:
         """Return the best known metric from all available sources (min for loss, max for score)."""
         candidates = []
         metric_name = next(
-            iter(pivot_target_metric(mission.target_metric, mission.current_plan)), None
+            iter(pivot_target_metric(mission.target_metric, getattr(mission, "current_plan", None))), None
         )
         is_loss = bool(metric_name and metric_is_lower_better(metric_name))
         # best_score.txt is written by the training callback and always stores mean_reward.
