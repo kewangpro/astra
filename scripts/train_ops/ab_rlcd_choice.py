@@ -6,8 +6,8 @@ Not bare_eval JSON — matches IMPROVEMENTS §167 Step 5 eval order.
 
 Usage (from product repo root, both hosts up)::
 
-    JEV_MLX_BASE_URL=http://mac-mini.local:8082/v1 \\
-    JEV_BASE_MLX_BASE_URL=http://mac-mini.local:8081/v1 \\
+    JEV_MLX_BASE_URL=http://mac-mini-64.local:8082/v1 \\
+    JEV_BASE_MLX_BASE_URL=http://mac-mini-64.local:8081/v1 \\
     .venv/bin/python finetune/ab_rlcd_choice.py
 """
 

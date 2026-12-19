@@ -65,9 +65,9 @@ Local MLX models run **out of process** by default (`ASTRA_MLX_ISOLATED`, `MLXWo
 
 Inference practice: keep context/KV disciplined, prefer structured (schema-constrained) generation, and defer `import mlx.core` inside `run_*` across all MLX trainer modules (`astrarl/train_*`, `astratune/train_*`, `astrapretrain/train_*`) so importing modules in sandboxed/non-Metal shells never triggers `PyInit_core` Metal aborts. Core matmul and quantization stay with MLX/MPS.
 
-**Deployed split (both machines 24 GB unified memory):**
-- **MacBook** — planning and codegen inference.
-- **mac-mini.local** — training host (scripts over SSH, checkpoints and logs back on completion).
+**Deployed split:**
+- **MacBook** (24 GB unified memory) — planning and codegen inference.
+- **mac-mini-64.local** (64 GB unified memory) — training host (scripts over SSH, checkpoints and logs back on completion).
 
 ### 2.2. Autonomous Training Loop
 

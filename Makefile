@@ -11,7 +11,6 @@ RESET  := \033[0m
 VENV          := .venv/bin
 PORT          := 8200
 PORT_FRONTEND := 3200
-PORT_MLX      := 8080
 LOG_DIR       := logs
 
 run:
@@ -47,5 +46,10 @@ ports:
 	}; \
 	_check_port "FastAPI Backend" $(PORT); \
 	_check_port "Next.js Dashboard" $(PORT_FRONTEND); \
-	_check_port "MLX LM Server" $(PORT_MLX)
+	mlx_pid=$$(pgrep -f 'inference[.]mlx_worker' 2>/dev/null | head -1); \
+	if [ -n "$$mlx_pid" ]; then \
+		printf "$(GREEN)%-22s %-6s %-10s %s$(RESET)\n" "Local model serving" "-" "ACTIVE" "mlx_worker ($$mlx_pid)"; \
+	else \
+		printf "$(YELLOW)%-22s %-6s %-10s %s$(RESET)\n" "Local model serving" "-" "on-demand" "mlx_worker (spawns on first request)"; \
+	fi
 	@printf '%0.s-' {1..58}; printf '\n\n'

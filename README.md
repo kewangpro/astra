@@ -169,7 +169,7 @@ Mission creation and recipe dispatch contracts are in [DESIGN.md § 3](docs/DESI
 ```bash
 make run    # start backend (port 8200, auto-restarted if it crashes) + frontend (port 3200)
 make stop   # stop both (SIGTERM supervisor in logs/backend.pid, then clear :8200 / :3200)
-make ports  # show port status for all services
+make ports  # show port status for backend (:8200), frontend (:3200), and on-demand mlx_worker
 ```
 
 After changing **backend Python**, use `make stop` then `make run` so one supervisor owns port 8200.
@@ -188,7 +188,7 @@ Optimized for **Apple Silicon M4, 24 GB unified memory**.
 
 Training sandboxes run locally by default (subprocess using the project `.venv`). To offload fine-tune / MLX missions to the Mini over SSH (`sft`, `dpo`, `grpo`, `agrpo`, `distill`, `opd`, `rft`, `rlcd`, `star`, `cpt`, `rpt`), set in `.env`:
 
-- `ASTRA_SANDBOX_HOST=mac-mini.local`
+- `ASTRA_SANDBOX_HOST=mac-mini-64.local`
 - `ASTRA_SANDBOX_PYTHON=/Users/kewang/finetune-env/bin/python` (required so facades can `import astrarl` / `astratune` / `astrapretrain`)
 - `ASTRA_PKG_ROOT=/Users/kewang/astra-pkg` (editable Astra tree on Mini; recipe `astra_pkg_root` overrides)
 
@@ -213,6 +213,6 @@ sandbox + checkpoint + `experiment_manifest` (not the decorative 0.01 metric bar
 | Machine | Role | Models / Load |
 |---|---|---|
 | MacBook M4 24 GB | MLX inference (Lead + Critic agents) + orchestration + local sandbox | Llama-3.1-8B-4bit (~4.5 GB) + Qwen2.5-Coder-7B-4bit (~4 GB) ≈ 8.5 GB |
-| mac-mini M4 24 GB (optional) | Remote training via SSH — `~/finetune` + `~/astra-pkg` + `~/finetune-env` | Full 24 GB for training (Gemma-3-12B-it-4bit, etc.) |
+| mac-mini-64.local (64 GB, optional) | Remote training via SSH — `~/finetune` + `~/astra-pkg` + `~/finetune-env` | Full 64 GB for training (Gemma-3-12B-it-4bit, etc.) |
 
 GPU training runs as a restricted host subprocess (Metal is not accessible inside Docker on Apple Silicon). Docker is used for cloud/CUDA targets only.

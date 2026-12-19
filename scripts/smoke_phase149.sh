@@ -50,7 +50,8 @@ PY
 
 dispatch() {
   local recipe="$1"
-  local body="${2:-{}}"
+  local body="${2:-}"
+  [[ -n "$body" ]] || body="{}"
   assert_idle
   info "dispatch $recipe body=$body"
   local resp mid attempt http_code
