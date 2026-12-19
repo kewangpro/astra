@@ -8,7 +8,9 @@ from __future__ import annotations
 
 import os
 import platform
+import shlex
 import subprocess
+import time
 from typing import Optional
 
 import psutil
@@ -21,6 +23,167 @@ from backend.config import settings
 from backend.logging_config import get_logger
 
 logger = get_logger(__name__)
+
+
+_PS_SENTINEL = "---ASTRA_PS---"
+
+# Long-lived servers / infra processes that must never show up as training jobs.
+_EXTERNAL_EXCLUDE_MARKERS = (
+    "serve_adapter.py",
+    "mlx_lm.server",
+    "ollama",
+    "uvicorn",
+    "next-server",
+    "mlx_worker",
+    "pytest",
+)
+
+# Known standalone training scripts (Ensemble finetune / generic trainers).
+_EXTERNAL_TRAIN_SCRIPTS = frozenset({
+    "sft.py",
+    "rlcd.py",
+    "grpo.py",
+    "agrpo.py",
+    "dpo.py",
+    "distill.py",
+    "rft.py",
+    "opd.py",
+    "star.py",
+    "qu_grpo.py",
+    "train_embedding.py",
+    "train_reranker.py",
+    "train_correction_classifier.py",
+    "bare_eval.py",
+})
+
+# Module names invoked via `python -m <mod>`.
+_EXTERNAL_TRAIN_MODULES = frozenset({
+    "astrarl.cli",
+    "astratune.cli",
+    "astrapretrain.cli",
+    "mlx_lm.lora",
+})
+
+_ADAPTER_OUT_FLAGS = ("--save-dir", "--adapter-path", "--out-dir", "--output-dir", "--adapter-file")
+
+
+def _extract_flag(tokens: list[str], flags: tuple[str, ...]) -> Optional[str]:
+    for i, tok in enumerate(tokens):
+        for flag in flags:
+            if tok == flag and i + 1 < len(tokens):
+                val = tokens[i + 1].strip()
+                if val and not val.startswith("-"):
+                    return val
+            elif tok.startswith(flag + "="):
+                val = tok.split("=", 1)[1].strip()
+                if val:
+                    return val
+    return None
+
+
+def _short_adapter_name(path: Optional[str]) -> Optional[str]:
+    if not path:
+        return None
+    cleaned = path.rstrip("/")
+    base = os.path.basename(cleaned)
+    if base == "best":
+        parent = os.path.basename(os.path.dirname(cleaned))
+        return f"{parent}/{base}" if parent else base
+    return base or cleaned
+
+
+def _match_training_command(tokens: list[str], raw_cmd: str) -> Optional[dict]:
+    """Identify whether a process command line is an external training job.
+
+    Returns parsed metadata dict (script, model, adapter_out, command) or None.
+    """
+    if not tokens:
+        return None
+    low_cmd = raw_cmd.lower()
+    if any(marker in low_cmd for marker in _EXTERNAL_EXCLUDE_MARKERS):
+        return None
+    # Two-token `mlx_lm server` invocation
+    for i, tok in enumerate(tokens[:-1]):
+        if os.path.basename(tok) == "mlx_lm" and tokens[i + 1] == "server":
+            return None
+
+    matched_script: Optional[str] = None
+    for i, tok in enumerate(tokens):
+        base = os.path.basename(tok)
+        if base in _EXTERNAL_TRAIN_SCRIPTS:
+            matched_script = base
+            break
+        if tok == "-m" and i + 1 < len(tokens) and tokens[i + 1] in _EXTERNAL_TRAIN_MODULES:
+            mod = tokens[i + 1]
+            sub = tokens[i + 2] if i + 2 < len(tokens) and not tokens[i + 2].startswith("-") else None
+            matched_script = f"{mod} {sub}" if sub and mod.endswith(".cli") else mod
+            break
+        if base == "mlx_lm" and i + 1 < len(tokens) and tokens[i + 1] == "lora":
+            matched_script = "mlx_lm.lora"
+            break
+
+    if not matched_script:
+        return None
+
+    model = _extract_flag(tokens, ("--model",))
+    adapter_out = _short_adapter_name(_extract_flag(tokens, _ADAPTER_OUT_FLAGS))
+    return {
+        "script": matched_script,
+        "model": model[:120] if model else None,
+        "adapter_out": adapter_out[:120] if adapter_out else None,
+        "command": raw_cmd.strip()[:240],
+    }
+
+
+def _parse_vm_stat(stdout: str) -> Optional[float]:
+    """Parse macOS `vm_stat` output into free + inactive GB."""
+    page_size = 4096
+    free_pages = 0
+    matched = False
+    for line in stdout.splitlines():
+        if line.startswith("Pages free:") or line.startswith("Pages inactive:"):
+            free_pages += int(line.split(":")[1].strip().rstrip("."))
+            matched = True
+    if not matched:
+        return None
+    return (free_pages * page_size) / (1024 ** 3)
+
+
+def _parse_external_jobs(ps_output: str, known_pids: set[str]) -> list[dict]:
+    """Parse `ps -eo pid=,etime=,command=` lines into read-only external jobs."""
+    jobs: list[dict] = []
+    for raw_line in ps_output.splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        parts = line.split(None, 2)
+        if len(parts) < 3:
+            continue
+        pid, elapsed, cmd = parts
+        if not pid.isdigit() or pid in known_pids:
+            continue
+        try:
+            tokens = shlex.split(cmd)
+        except ValueError:
+            tokens = cmd.split()
+        meta = _match_training_command(tokens, cmd)
+        if meta is None:
+            continue
+        jobs.append({
+            "pid": pid,
+            "elapsed": elapsed,
+            **meta,
+        })
+    return jobs
+
+
+def _format_elapsed(seconds: float) -> str:
+    total = max(0, int(seconds))
+    hours, rem = divmod(total, 3600)
+    mins, secs = divmod(rem, 60)
+    if hours:
+        return f"{hours:02d}:{mins:02d}:{secs:02d}"
+    return f"{mins:02d}:{secs:02d}"
 
 
 def _detect_backend() -> str:
@@ -229,21 +392,67 @@ class SandboxManager:
             )
             if result.returncode != 0:
                 return None
-            page_size = 4096
-            free_pages = 0
-            for line in result.stdout.splitlines():
-                if line.startswith("Pages free:") or line.startswith("Pages inactive:"):
-                    free_pages += int(line.split(":")[1].strip().rstrip("."))
-            return (free_pages * page_size) / (1024 ** 3)
+            return _parse_vm_stat(result.stdout)
         except Exception:
             return None
 
+    @staticmethod
+    def _remote_probe(host: str, known_pids: set[str]) -> tuple[Optional[float], list[dict]]:
+        """Collect remote free memory and external training processes in one SSH call.
+
+        Fails safe to (None, []) on any SSH or parse error.
+        """
+        cmd = f'vm_stat && printf "\\n{_PS_SENTINEL}\\n" && ps -eo pid=,etime=,command='
+        try:
+            result = subprocess.run(
+                ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=3", host, cmd],
+                capture_output=True, text=True, timeout=5,
+            )
+            if result.returncode != 0:
+                return None, []
+            if _PS_SENTINEL in result.stdout:
+                vm_out, ps_out = result.stdout.split(_PS_SENTINEL, 1)
+            else:
+                vm_out, ps_out = result.stdout, ""
+            return _parse_vm_stat(vm_out), _parse_external_jobs(ps_out, known_pids)
+        except Exception:
+            return None, []
+
+    @staticmethod
+    def _local_external_jobs(known_pids: set[str]) -> list[dict]:
+        """Discover local training processes not owned by SandboxManager."""
+        jobs: list[dict] = []
+        now = time.time()
+        try:
+            for proc in psutil.process_iter(["pid", "cmdline", "create_time"]):
+                info = proc.info
+                pid = str(info.get("pid", ""))
+                if not pid or pid in known_pids:
+                    continue
+                cmdline = info.get("cmdline") or []
+                if not cmdline:
+                    continue
+                raw_cmd = " ".join(cmdline)
+                meta = _match_training_command(list(cmdline), raw_cmd)
+                if meta is None:
+                    continue
+                ct = info.get("create_time")
+                elapsed = _format_elapsed(now - ct) if ct else None
+                jobs.append({
+                    "pid": pid,
+                    "elapsed": elapsed,
+                    **meta,
+                })
+        except Exception:
+            return []
+        return jobs
+
     def node_status(self) -> list[dict]:
-        """Per-node summary (alive, missions running, real free memory) for the
-        Nodes panel — groups the existing self._sandboxes registry by sandbox.host
-        instead of by mission. Always includes "local" and settings.sandbox_host
-        (if configured) even with zero active missions, so the panel doesn't
-        disappear when idle."""
+        """Per-node summary (alive, missions running, real free memory, external jobs)
+        for the Nodes panel — groups the existing self._sandboxes registry by
+        sandbox.host instead of by mission. Always includes "local" and
+        settings.sandbox_host (if configured) even with zero active missions,
+        so the panel doesn't disappear when idle."""
         by_host: dict[str, list[str]] = {}
         for mission_id, sandbox in self._sandboxes.items():
             by_host.setdefault(sandbox.host, []).append(mission_id)
@@ -256,7 +465,16 @@ class SandboxManager:
         nodes = []
         for host in sorted(known_hosts):
             mission_ids = by_host.get(host, [])
-            free_gb = self._local_free_gb() if host == "local" else self._remote_free_gb(host)
+            known_pids = {
+                str(sid)
+                for mid in mission_ids
+                if (sid := self._sandboxes[mid].get_sandbox_id()) is not None
+            }
+            if host == "local":
+                free_gb = self._local_free_gb()
+                external_jobs = self._local_external_jobs(known_pids)
+            else:
+                free_gb, external_jobs = self._remote_probe(host, known_pids)
             if mission_ids:
                 # A mission actually running there is the strongest liveness signal.
                 alive = any(self._sandboxes[mid].is_alive() for mid in mission_ids)
@@ -274,6 +492,7 @@ class SandboxManager:
                     {"mission_id": mid, "sandbox_id": self._sandboxes[mid].get_sandbox_id()}
                     for mid in mission_ids
                 ],
+                "external_jobs": external_jobs,
             })
         return nodes
 

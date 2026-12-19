@@ -74,7 +74,7 @@ Inference practice: keep context/KV disciplined, prefer structured (schema-const
 Plan → generate script → sandbox → evaluate → pivot or stop.
 
 - **Curriculum** advances when metrics justify it.
-- **Pivots** escalate when a plateau holds: hyperparameters, then architecture, then algorithm (unless the goal named one), then reward shape. Deep plateau plus a long stretch without a new best is **converged below target** (terminal `stalled`). Reverting a bad architecture restores the checkpoint but still counts as a failed search.
+- **Pivots** escalate when a plateau holds: hyperparameters, then architecture, then algorithm (unless the goal named one), then reward shape. Deep plateau plus a long stretch without a new best is **converged below target** (terminal `stalled`). Non-`path_verify` missions with a `target_metric` also transition to `stalled` (`no_eval_metric:`) after `MAX_CONSECUTIVE_UNSCORED_ITERS` (5) consecutive unscored iterations instead of looping indefinitely. Supervised non-RL tasks (`ml`, `tabular`, `classification`, `regression`, `vision`, `nlp`) merge sandbox telemetry metrics directly into `current_metrics` rather than falling through to RL checkpoint rollouts. Reverting a bad architecture restores the checkpoint but still counts as a failed search.
 - **Unnamed RL goals** take the env recipe’s algorithm; a named trainer stays locked.
 - **Warm-start** loads a prior checkpoint only when algorithm and policy tensor shapes match. A smaller net than the best-known architecture is refused until deep plateau.
 - **Fine-tune-remote** missions keep the recipe authoritative. Recipe-dispatched single-stage finetunes (`dpo`/`grpo`/`sft`/`cpt`/`rpt`/…) seed YAML `hyperparameters`, `learner_id`, and `gym_id` at mission create and bypass Lead Agent HP invention on iteration 0 (`_apply_finetune_recipe_plan`, preserving `post-training` multi-stage loading). Gym-coupled LM workers (`grpo` / `agrpo` / `opd`) dispatch via `astrarl.make(..., use_execv=True)` (with a dedicated `_GRPO_GENERIC_REMOTE_WRAPPER` when `learner_id == "mlx_grpo_generic"` so routing-only flags are omitted); offline LM workers (`sft` / `dpo` / `distill` / `rft` / `star` / `rlcd`) via `astratune.make(..., use_execv=True)`; continued pre-training (`cpt` / `rpt`) via `astrapretrain.make("mlx_cpt"|"mlx_rpt", use_execv=True)`. Cold-start `no_warmstart` / `no_adapter` flags clear automatically on iteration 1+ chaining. Pivots may only touch a small per-type sampling or duration safelist so a LoRA warm-start cannot be broken by a hallucinated learning rate or layer count. Recipes one-click dispatch fills empty `target_metric` from recipe `metric_ceiling` / `target_metric`.
@@ -425,6 +425,20 @@ Where training runs.
 - **Apple Silicon** — no Metal passthrough in Docker. GPU work is a restricted host subprocess (or SSH to the Mini). Docker is for CPU/isolation only.
 - **CUDA** — container with GPU toolkit.
 - **Isolation** — memory/compute caps; writes limited to mission data and the registry.
+- **Cluster Nodes & external job discovery (`GET /nodes`)** — `SandboxManager.node_status()` reports `local` and `settings.sandbox_host` (`mac-mini-64.local`) reachability, free memory, Astra-tracked missions, and read-only `external_jobs` (externally launched trainers discovered via a single SSH `vm_stat` + `ps` probe remotely and `psutil` locally). Serving processes (`serve_adapter.py`, `mlx_lm.server`, `ollama`, `uvicorn`, `next-server`, `mlx_worker`, `pytest`) and PIDs already owned by Astra (`_sandboxes` + active DB `subprocess_pid`/`remote_pid`) are filtered out.
+
+```mermaid
+flowchart LR
+  UI["NodesPanel.tsx"] -->|"GET /nodes"| Router["routers/nodes.py"]
+  Router --> Mgr["SandboxManager.node_status()"]
+  Mgr -->|"1 SSH call: vm_stat + ps"| Mini["mac-mini-64.local"]
+  Mgr -->|"psutil (local)"| Local["local host"]
+  Mini --> Parser["_parse_external_jobs()"]
+  Local --> Parser
+  Parser -->|"filter servers + known PIDs"| Jobs["external_jobs[]"]
+  Jobs --> Router
+  Router -->|"dedupe vs DB active PIDs"| UI
+```
 
 ### 2.8. Evaluator and introspection
 

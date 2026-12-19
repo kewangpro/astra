@@ -41,4 +41,17 @@ async def list_nodes():
                     if host == "local":
                         nodes_by_host[host]["alive"] = True
 
+    # Deduplicate external_jobs against any active mission PID on the same host.
+    for node in nodes:
+        ext = node.get("external_jobs")
+        if not ext:
+            continue
+        tracked_pids = {
+            str(m["sandbox_id"])
+            for m in node.get("missions", [])
+            if m.get("sandbox_id") is not None
+        }
+        if tracked_pids:
+            node["external_jobs"] = [j for j in ext if str(j.get("pid")) not in tracked_pids]
+
     return nodes

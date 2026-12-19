@@ -213,6 +213,6 @@ sandbox + checkpoint + `experiment_manifest` (not the decorative 0.01 metric bar
 | Machine | Role | Models / Load |
 |---|---|---|
 | MacBook M4 24 GB | MLX inference (Lead + Critic agents) + orchestration + local sandbox | Llama-3.1-8B-4bit (~4.5 GB) + Qwen2.5-Coder-7B-4bit (~4 GB) ≈ 8.5 GB |
-| mac-mini-64.local (64 GB, optional) | Remote training via SSH — `~/finetune` + `~/astra-pkg` + `~/finetune-env` | Full 64 GB for training (Gemma-3-12B-it-4bit, etc.) |
+| mac-mini-64.local (64 GB, optional) | Remote training via SSH — `~/finetune` + `~/astra-pkg` + `~/finetune-env`; `GET /nodes` + `NodesPanel` also surface externally launched CLI runs read-only | Full 64 GB for training (Gemma-3-12B-it-4bit, etc.) |
 
 GPU training runs as a restricted host subprocess (Metal is not accessible inside Docker on Apple Silicon). Docker is used for cloud/CUDA targets only.

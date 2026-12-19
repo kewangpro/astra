@@ -450,13 +450,15 @@ class TestNodeStatus:
     def test_local_only_when_no_sandbox_host_configured(self):
         mgr = _make_manager()
         with patch("backend.sandbox.manager.settings.sandbox_host", ""), \
-             patch.object(mgr, "_local_free_gb", return_value=10.0):
+             patch.object(mgr, "_local_free_gb", return_value=10.0), \
+             patch.object(mgr, "_local_external_jobs", return_value=[]):
             nodes = mgr.node_status()
         assert [n["host"] for n in nodes] == ["local"]
         assert nodes[0]["is_local"] is True
         assert nodes[0]["alive"] is True
         assert nodes[0]["real_available_gb"] == 10.0
         assert nodes[0]["missions"] == []
+        assert nodes[0]["external_jobs"] == []
 
     def test_remote_host_listed_even_when_idle(self):
         """The configured sandbox_host must appear even with zero active
@@ -464,7 +466,8 @@ class TestNodeStatus:
         mgr = _make_manager()
         with patch("backend.sandbox.manager.settings.sandbox_host", "mac-mini.local"), \
              patch.object(mgr, "_local_free_gb", return_value=10.0), \
-             patch.object(mgr, "_remote_free_gb", return_value=5.0):
+             patch.object(mgr, "_local_external_jobs", return_value=[]), \
+             patch.object(mgr, "_remote_probe", return_value=(5.0, [])):
             nodes = mgr.node_status()
         hosts = {n["host"] for n in nodes}
         assert hosts == {"local", "mac-mini.local"}
@@ -472,6 +475,7 @@ class TestNodeStatus:
         assert remote["is_local"] is False
         assert remote["alive"] is True   # reachable (vm_stat succeeded) despite no missions
         assert remote["missions"] == []
+        assert remote["external_jobs"] == []
 
     def test_groups_active_missions_by_host(self):
         mgr = _make_manager()
@@ -486,15 +490,26 @@ class TestNodeStatus:
         mgr._sandboxes["mission-a"] = local_sandbox
         mgr._sandboxes["mission-b"] = remote_sandbox
 
+        ext_job = {
+            "pid": "999",
+            "script": "rlcd.py",
+            "model": "mlx-community/gemma-4-e2b-it-4bit",
+            "adapter_out": "ensemble_rlcd_gemma4_e2b_v2",
+            "elapsed": "04:12",
+            "command": "python rlcd.py --model mlx-community/gemma-4-e2b-it-4bit --save-dir adapters/ensemble_rlcd_gemma4_e2b_v2",
+        }
         with patch("backend.sandbox.manager.settings.sandbox_host", "mac-mini.local"), \
              patch.object(mgr, "_local_free_gb", return_value=10.0), \
-             patch.object(mgr, "_remote_free_gb", return_value=5.0):
+             patch.object(mgr, "_local_external_jobs", return_value=[]), \
+             patch.object(mgr, "_remote_probe", return_value=(5.0, [ext_job])) as mock_probe:
             nodes = mgr.node_status()
 
+        mock_probe.assert_called_once_with("mac-mini.local", {"222"})
         local = next(n for n in nodes if n["host"] == "local")
         remote = next(n for n in nodes if n["host"] == "mac-mini.local")
         assert local["missions"] == [{"mission_id": "mission-a", "sandbox_id": "111"}]
         assert remote["missions"] == [{"mission_id": "mission-b", "sandbox_id": "222"}]
+        assert remote["external_jobs"] == [ext_job]
 
     def test_remote_node_not_alive_when_mission_process_dead(self):
         mgr = _make_manager()
@@ -506,7 +521,8 @@ class TestNodeStatus:
 
         with patch("backend.sandbox.manager.settings.sandbox_host", "mac-mini.local"), \
              patch.object(mgr, "_local_free_gb", return_value=10.0), \
-             patch.object(mgr, "_remote_free_gb", return_value=5.0):
+             patch.object(mgr, "_local_external_jobs", return_value=[]), \
+             patch.object(mgr, "_remote_probe", return_value=(5.0, [])):
             nodes = mgr.node_status()
 
         remote = next(n for n in nodes if n["host"] == "mac-mini.local")
@@ -534,3 +550,62 @@ class TestNodeStatus:
             result = mgr._remote_free_gb("mac-mini.local")
         expected = (150000 * 4096) / (1024 ** 3)
         assert result == pytest.approx(expected)
+
+    def test_parse_external_jobs_detects_trainers_and_ignores_servers(self):
+        from backend.sandbox.manager import _parse_external_jobs
+
+        ps_out = "\n".join([
+            "10996 14:20:10 /Users/kewang/finetune-env/bin/python /Users/kewang/finetune-env/bin/mlx_lm.server --model mlx-community/gemma-3-1b-it-4bit --port 8081",
+            "11006 14:20:10 /Users/kewang/finetune-env/bin/python /Users/kewang/finetune/serve_adapter.py --model mlx-community/gemma-3-1b-it-4bit --adapter-path /Users/kewang/finetune/adapters/astra_c7b78b5d_iter0/best --port 8082",
+            " 2771 15:00:00 /Applications/Ollama.app/Contents/Resources/ollama serve",
+            "45790 02:10:00 /Users/kewang/.venv/bin/python -m backend.agent.inference.mlx_worker",
+            "20001 03:45 /Users/kewang/finetune-env/bin/python /Users/kewang/finetune/rlcd.py --model mlx-community/gemma-4-e2b-it-4bit --save-dir /Users/kewang/finetune/adapters/ensemble_rlcd_gemma4_e2b_v2",
+            "20002 01:12 /Users/kewang/finetune-env/bin/python -m mlx_lm.lora --model mlx-community/gemma-4-e2b-it-4bit --adapter-path /Users/kewang/finetune/adapters/exp_v1/best",
+            "20003 00:30 /Users/kewang/finetune-env/bin/python -m astrarl.cli grpo --model mlx-community/gemma-3-1b-it-4bit --save-dir /Users/kewang/finetune/adapters/astra_c0674958_iter0",
+            "20004 00:15 /Users/kewang/finetune-env/bin/python sft.py --model=mlx-community/gemma-4-e2b-it-4bit --out-dir=/tmp/out_sft",
+        ])
+        # PID 20003 is already tracked by Astra
+        jobs = _parse_external_jobs(ps_out, known_pids={"20003"})
+        assert [j["pid"] for j in jobs] == ["20001", "20002", "20004"]
+
+        assert jobs[0]["script"] == "rlcd.py"
+        assert jobs[0]["model"] == "mlx-community/gemma-4-e2b-it-4bit"
+        assert jobs[0]["adapter_out"] == "ensemble_rlcd_gemma4_e2b_v2"
+        assert jobs[0]["elapsed"] == "03:45"
+
+        assert jobs[1]["script"] == "mlx_lm.lora"
+        assert jobs[1]["model"] == "mlx-community/gemma-4-e2b-it-4bit"
+        assert jobs[1]["adapter_out"] == "exp_v1/best"
+
+        assert jobs[2]["script"] == "sft.py"
+        assert jobs[2]["adapter_out"] == "out_sft"
+
+    def test_remote_probe_parses_vm_stat_and_ps_in_one_call(self):
+        from backend.sandbox.manager import _PS_SENTINEL
+
+        mgr = _make_manager()
+        combined = (
+            "Mach Virtual Memory Statistics: (page size of 4096 bytes)\n"
+            "Pages free:                   100000.\n"
+            "Pages inactive:                50000.\n"
+            f"\n{_PS_SENTINEL}\n"
+            "30001 05:10 /Users/kewang/finetune-env/bin/python /Users/kewang/finetune/sft.py "
+            "--model mlx-community/gemma-4-e2b-it-4bit --save-dir /Users/kewang/finetune/adapters/test_sft\n"
+        )
+        with patch(
+            "backend.sandbox.manager.subprocess.run",
+            return_value=MagicMock(returncode=0, stdout=combined),
+        ):
+            free_gb, jobs = mgr._remote_probe("mac-mini-64.local", set())
+        assert free_gb == pytest.approx((150000 * 4096) / (1024 ** 3))
+        assert len(jobs) == 1
+        assert jobs[0]["pid"] == "30001"
+        assert jobs[0]["script"] == "sft.py"
+        assert jobs[0]["adapter_out"] == "test_sft"
+
+    def test_remote_probe_fails_safe_on_ssh_error(self):
+        mgr = _make_manager()
+        with patch("backend.sandbox.manager.subprocess.run", side_effect=OSError("unreachable")):
+            free_gb, jobs = mgr._remote_probe("mac-mini-64.local", set())
+        assert free_gb is None
+        assert jobs == []

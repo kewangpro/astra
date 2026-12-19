@@ -122,7 +122,7 @@ def test_cpt_wrapper_forwards_packing_and_pivot_safelist():
     assert CodeSafetyClassifier._static_check(_CPT_REMOTE_WRAPPER.format(**ctx)).safe
 
     clamped = _clamp_finetune_pivot_hp("cpt", {"learning_rate": 1e-2, "iters": 999, "lora_rank": 32})
-    assert clamped == {"learning_rate": 5e-4, "iters": 500}
+    assert clamped == {"learning_rate": 1e-4, "iters": 150}
 
 
 def test_resolve_corpus_path_strict_and_astradata(tmp_path: Path):

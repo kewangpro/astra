@@ -52,12 +52,14 @@ def test_docs_and_goal_bar_use_the_same_task_names():
     docs_page = (_ROOT / "frontend" / "src" / "app" / "docs" / "page.tsx").read_text()
     completed = (_ROOT / "frontend" / "src" / "app" / "completed" / "page.tsx").read_text()
     recipes = (_ROOT / "frontend" / "src" / "app" / "recipes" / "page.tsx").read_text()
+    categories = (_ROOT / "frontend" / "src" / "lib" / "recipeCategories.ts").read_text()
+    assert "TASK_TABS" in completed
+    assert "TASK_TABS" in recipes
     for group in TASK_GROUPS:
         assert group.task in design
         assert group.task in readme
         assert group.task in docs_page
-        assert f'label: "{group.task}"' in completed
-        assert f'label: "{group.task}"' in recipes
+        assert f'label: "{group.task}"' in categories
         assert f'label: "{group.task}"' in goal or f"label: '{group.task}'" in goal
         for algo in group.algorithms:
             assert f'value: "{algo.task_type}"' in goal

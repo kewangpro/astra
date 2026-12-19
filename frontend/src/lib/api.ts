@@ -55,12 +55,22 @@ export interface NodeMission {
   sandbox_id: string | null;
 }
 
+export interface ExternalJob {
+  pid: string;
+  script: string;
+  model: string | null;
+  adapter_out: string | null;
+  elapsed: string | null;
+  command: string;
+}
+
 export interface NodeStatus {
   host: string;
   is_local: boolean;
   alive: boolean;
   real_available_gb: number | null;
   missions: NodeMission[];
+  external_jobs?: ExternalJob[];
 }
 
 export interface ApprovalGate {
