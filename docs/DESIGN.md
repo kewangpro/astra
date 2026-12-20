@@ -382,7 +382,7 @@ flowchart LR
 ```
 
 ```mermaid
-flowchart TD
+flowchart LR
   Train[Clean sandbox exit]
   Art[Checkpoint + experiment_manifest]
   Crit[criterion in experiment_manifest]
