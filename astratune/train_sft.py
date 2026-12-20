@@ -12,7 +12,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from astrapretrain.train_cpt import _TeeValLossWriter, select_best_checkpoint
+from astrapretrain.train_cpt import _TeeValLossWriter, _mlx_lora_defaults, select_best_checkpoint
 
 def resolve_data_path(raw_path: str) -> str:
     """Resolve data path across common Mac Mini locations."""
@@ -124,33 +124,17 @@ def prepare_dataset_dir(
     return out_data_dir, eff_batch_size
 
 
-def run_sft_train(args) -> None:
-    os.makedirs(args.save_dir, exist_ok=True)
-
-    # 1. Resolve and prepare dataset
-    resolved_data = resolve_data_path(args.data)
-    data_dir, effective_batch_size = prepare_dataset_dir(
-        resolved_data,
-        args.save_dir,
-        val_split=args.val_split,
-        seed=args.seed,
-        preserve_reasoning=args.preserve_reasoning,
-        batch_size=args.batch_size,
-    )
-
-    # 2. Run mlx_lm.lora. Snapshot every eval so the lowest Val-loss step exists.
-    import mlx_lm.lora as mlx_lora
-
-    steps_per_eval = int(args.steps_per_eval)
-    save_every = int(args.save_every)
-    if steps_per_eval > 0 and save_every != steps_per_eval:
-        print(
-            f"SFT save_every {save_every} aligned to steps_per_eval {steps_per_eval} "
-            "so the min-val step has a numbered snapshot"
-        )
-        save_every = steps_per_eval
-
-    lora_args = argparse.Namespace(
+def build_sft_lora_args(
+    args: Any,
+    data_dir: str,
+    effective_batch_size: int,
+    *,
+    steps_per_eval: int,
+    save_every: int,
+) -> argparse.Namespace:
+    """Build an ``mlx_lm.lora`` namespace seeded from ``CONFIG_DEFAULTS``."""
+    ns_kwargs = _mlx_lora_defaults()
+    ns_kwargs.update(
         model=args.model,
         train=True,
         test=False,
@@ -184,6 +168,43 @@ def run_sft_train(args) -> None:
         report_to=None,
         project_name=None,
         seed=args.seed,
+        trust_remote_code=bool(getattr(args, "trust_remote_code", False)),
+    )
+    return argparse.Namespace(**ns_kwargs)
+
+
+def run_sft_train(args) -> None:
+    os.makedirs(args.save_dir, exist_ok=True)
+
+    # 1. Resolve and prepare dataset
+    resolved_data = resolve_data_path(args.data)
+    data_dir, effective_batch_size = prepare_dataset_dir(
+        resolved_data,
+        args.save_dir,
+        val_split=args.val_split,
+        seed=args.seed,
+        preserve_reasoning=args.preserve_reasoning,
+        batch_size=args.batch_size,
+    )
+
+    # 2. Run mlx_lm.lora. Snapshot every eval so the lowest Val-loss step exists.
+    import mlx_lm.lora as mlx_lora
+
+    steps_per_eval = int(args.steps_per_eval)
+    save_every = int(args.save_every)
+    if steps_per_eval > 0 and save_every != steps_per_eval:
+        print(
+            f"SFT save_every {save_every} aligned to steps_per_eval {steps_per_eval} "
+            "so the min-val step has a numbered snapshot"
+        )
+        save_every = steps_per_eval
+
+    lora_args = build_sft_lora_args(
+        args,
+        data_dir,
+        effective_batch_size,
+        steps_per_eval=steps_per_eval,
+        save_every=save_every,
     )
 
     print(f"Starting MLX SFT training: model={args.model} iters={args.iters} lr={args.learning_rate} rank={args.lora_rank} batch_size={effective_batch_size}")

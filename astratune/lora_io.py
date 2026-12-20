@@ -26,9 +26,16 @@ def apply_lora(
     dropout: float = 0.0,
     scale: float = 20.0,
 ) -> dict[str, float]:
-    """Apply LoRA via ``mlx_lm.tuner.utils.linear_to_lora_layers``. Returns config."""
+    """Freeze base weights and apply LoRA via ``mlx_lm.tuner.utils.linear_to_lora_layers``.
+
+    Freezing before attaching LoRA layers prevents unquantized LayerNorm /
+    scalar weights from staying trainable and leaking into
+    ``adapters.safetensors`` (strictly rejected by ``mlx-lm >= 0.32``).
+    """
     from mlx_lm.tuner.utils import linear_to_lora_layers
 
+    if hasattr(model, "freeze"):
+        model.freeze()
     cfg = lora_config_dict(rank, dropout, scale)
     linear_to_lora_layers(model, int(num_layers), cfg)
     return cfg
@@ -97,6 +104,9 @@ def install_trainable(model: Any, snapshot: list[tuple[str, Any]]) -> None:
     mx.eval(model.trainable_parameters())
 
 
+_ADAPTER_LEAF_NAMES = frozenset({"lora_a", "lora_b", "m"})
+
+
 def save_lora_checkpoint(
     model: Any,
     save_dir: Union[str, Path],
@@ -115,6 +125,13 @@ def save_lora_checkpoint(
     )
     out = save_dir / name
     flat = dict(tree_flatten(model.trainable_parameters()))
+    non_adapter = [k for k in flat if k.rsplit(".", 1)[-1] not in _ADAPTER_LEAF_NAMES]
+    if non_adapter:
+        sample = ", ".join(non_adapter[:3])
+        raise ValueError(
+            f"Refusing to save {len(non_adapter)} non-LoRA tensor(s) in {out} "
+            f"(e.g. {sample}); call model.freeze() before linear_to_lora_layers()."
+        )
     mx.save_safetensors(str(out), flat)
     return out
 

@@ -230,3 +230,98 @@ def test_cpt_smoke_iters_not_clamped_up_to_pivot_floor():
     # Explicit out-of-range pivot override (not matching recipe YAML) still clamps.
     hp_pivoted = _resolve_hyperparams("cpt_smoke_v1", {"iters": 10})
     assert hp_pivoted["iters"] == 50
+
+
+def test_cpt_lora_args_includes_trust_remote_code_and_config_defaults(monkeypatch):
+    """mlx-lm >= 0.32 reads args.trust_remote_code directly and may add CONFIG_DEFAULTS keys."""
+    import sys
+    import types
+
+    fake_lora = types.ModuleType("mlx_lm.lora")
+    fake_lora.CONFIG_DEFAULTS = {
+        "trust_remote_code": False,
+        "future_mlx_flag": "default_val",
+    }
+    fake_mlx_lm = types.ModuleType("mlx_lm")
+    fake_mlx_lm.lora = fake_lora
+    monkeypatch.setitem(sys.modules, "mlx_lm", fake_mlx_lm)
+    monkeypatch.setitem(sys.modules, "mlx_lm.lora", fake_lora)
+
+    args = type("A", (), {
+        "model": "mlx-community/gemma-4-e2b-it-4bit",
+        "save_dir": "/tmp/cpt",
+        "iters": 2,
+        "learning_rate": 1e-4,
+        "steps_per_report": 1,
+        "steps_per_eval": 1,
+        "num_layers": 4,
+        "lora_rank": 8,
+        "lora_scale": 20.0,
+        "lora_dropout": 0.0,
+        "adapter": "",
+        "seed": 0,
+    })()
+    ns = build_cpt_lora_args(args, "/tmp/cpt/_data", 1)
+    assert ns.trust_remote_code is False
+    assert ns.future_mlx_flag == "default_val"
+
+
+def test_cpt_tee_and_state_machine_parse_mlx_032_rich_trainui(tmp_path: Path):
+    """mlx-lm >= 0.32 Rich TrainUI ANSI lines must populate val_losses, emit canonical lines, and scrape cleanly."""
+    import io
+    from unittest.mock import MagicMock
+    from astrapretrain.train_cpt import _TeeValLossWriter, select_best_checkpoint
+    from backend.loop.state_machine import (
+        LoopStateMachine,
+        _MLX_TRAIN_LOSS_RE,
+        _MLX_VAL_LOSS_RE,
+        _ANSI_ESCAPE_RE,
+        _extract_mlx_step_loss,
+        filter_sandbox_log_lines,
+    )
+
+    rich_lines = (
+        "\x1b[2K\x1b[1A  \x1b[1;34mtrain\x1b[0m \x1b[34m██████████\x1b[0m\x1b[38;2;128;128;128m░░░░░\x1b[0m  50% · 10/20\n"
+        "  \x1b[38;2;128;128;128m  10\x1b[0m    \x1b[1;32m2.310 ▼\x1b[0m    \x1b[1m1,240\x1b[0m    \x1b[38;2;128;128;128m  4.2k\x1b[0m\n"
+        "  \x1b[38;2;128;128;128m  10\x1b[0m    \x1b[1;35mval\x1b[0m \x1b[1m2.400\x1b[0m    \x1b[38;2;128;128;128m0.92s\x1b[0m\n"
+        "  \x1b[38;2;128;128;128m  20\x1b[0m    \x1b[1;33m2.450 ▲\x1b[0m    \x1b[1m1,180\x1b[0m    \x1b[38;2;128;128;128m  8.4k\x1b[0m\n"
+        "  \x1b[38;2;128;128;128m  20\x1b[0m    \x1b[1;35mval\x1b[0m \x1b[1m1.725\x1b[0m    \x1b[38;2;128;128;128m1.05s\x1b[0m\n"
+    )
+    sink = io.StringIO()
+    tee = _TeeValLossWriter(sink)
+    tee.write(rich_lines)
+    tee.flush()
+
+    assert tee.val_losses == [(10, 2.4), (20, 1.725)]
+    out = sink.getvalue()
+    assert "Iter 10: Train loss 2.310" in out
+    assert "Iter 10: Val loss 2.400, Val took 0.92s" in out
+    assert "Iter 20: Train loss 2.450" in out
+    assert "Iter 20: Val loss 1.725, Val took 1.05s" in out
+
+    (tmp_path / "0000010_adapters.safetensors").write_text("iter10")
+    (tmp_path / "0000020_adapters.safetensors").write_text("iter20")
+    (tmp_path / "adapters.safetensors").write_text("final")
+    best_dir, best_iter, best_loss = select_best_checkpoint(str(tmp_path), tee.val_losses)
+    assert best_iter == 20
+    assert best_loss == 1.725
+    assert (Path(best_dir) / "adapters.safetensors").read_text() == "iter20"
+
+    # Direct raw Rich log (without _TeeValLossWriter) also scrapes cleanly in LoopStateMachine.
+    log_file = tmp_path / "sandbox.log"
+    log_file.write_text(rich_lines, encoding="utf-8")
+    sm = LoopStateMachine.__new__(LoopStateMachine)
+    sm._sandbox = MagicMock()
+    sm._sandbox.get_log_path.return_value = str(log_file)
+    assert sm._mlx_val_loss_from_log("mission_rich") == 1.725
+
+    clean = _ANSI_ESCAPE_RE.sub("", rich_lines)
+    trains = [_extract_mlx_step_loss(m) for m in _MLX_TRAIN_LOSS_RE.finditer(clean)]
+    vals = [_extract_mlx_step_loss(m) for m in _MLX_VAL_LOSS_RE.finditer(clean)]
+    assert trains == [(10, 2.31), (20, 2.45)]
+    assert vals == [(10, 2.4), (20, 1.725)]
+
+    # Rich SquareBar progress lines and cursor-control ANSI escapes are filtered from Event Stream logs.
+    filtered = filter_sandbox_log_lines(rich_lines)
+    assert not any("████" in ln for ln in filtered)
+    assert not any("\x1b[" in ln for ln in filtered)

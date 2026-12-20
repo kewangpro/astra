@@ -19,7 +19,7 @@ class TestLoadMemoryGuard:
         fake_vm = MagicMock(available=8 * (1024 ** 3))
         with patch("backend.agent.inference.mlx_provider.psutil.virtual_memory", return_value=fake_vm), \
              patch("backend.agent.inference.mlx_provider.gc.collect") as mock_gc, \
-             patch("backend.agent.inference.mlx_provider.mx.metal.clear_cache") as mock_clear, \
+             patch("backend.agent.inference.mlx_provider.mx.clear_cache") as mock_clear, \
              patch("backend.agent.inference.mlx_provider.mlx_lm.load", return_value=(MagicMock(), MagicMock())):
             provider.load()
         mock_gc.assert_not_called()
@@ -34,7 +34,7 @@ class TestLoadMemoryGuard:
         fake_vm = MagicMock(available=1 * (1024 ** 3))
         with patch("backend.agent.inference.mlx_provider.psutil.virtual_memory", return_value=fake_vm), \
              patch("backend.agent.inference.mlx_provider.gc.collect") as mock_gc, \
-             patch("backend.agent.inference.mlx_provider.mx.metal.clear_cache") as mock_clear, \
+             patch("backend.agent.inference.mlx_provider.mx.clear_cache") as mock_clear, \
              patch("backend.agent.inference.mlx_provider.mlx_lm.load", return_value=(MagicMock(), MagicMock())):
             provider.load()
         mock_gc.assert_called_once()
@@ -50,7 +50,7 @@ class TestLoadMemoryGuard:
         fake_vm = MagicMock(available=3 * (1024 ** 3))
         with patch("backend.agent.inference.mlx_provider.psutil.virtual_memory", return_value=fake_vm), \
              patch("backend.agent.inference.mlx_provider.gc.collect") as mock_gc, \
-             patch("backend.agent.inference.mlx_provider.mx.metal.clear_cache") as mock_clear, \
+             patch("backend.agent.inference.mlx_provider.mx.clear_cache") as mock_clear, \
              patch("backend.agent.inference.mlx_provider.mlx_lm.load", return_value=(MagicMock(), MagicMock())):
             provider.load()
         mock_gc.assert_called_once()
@@ -101,7 +101,7 @@ class TestMetalLockUsage:
         provider._model = MagicMock()
         provider._tokenizer = MagicMock()
         lock = get_metal_lock()
-        with patch("backend.agent.inference.mlx_provider.mx.metal.clear_cache"):
+        with patch("backend.agent.inference.mlx_provider.mx.clear_cache"):
             async with lock:
                 # Lock is already held — unload() must wait for it rather
                 # than racing past and touching Metal concurrently.

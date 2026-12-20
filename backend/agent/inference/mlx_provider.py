@@ -135,8 +135,11 @@ def _get_real_make_sampler():
 class _MetalProxy:
     def clear_cache(self):
         real = _get_real_mx()
-        if real is not None and hasattr(real, "metal"):
-            real.metal.clear_cache()
+        if real is None:
+            return
+        clear_fn = getattr(real, "clear_cache", None) or getattr(getattr(real, "metal", None), "clear_cache", None)
+        if clear_fn is not None:
+            clear_fn()
 
     def __getattr__(self, item):
         real = _get_real_mx()
@@ -148,6 +151,9 @@ class _MetalProxy:
 class _MxProxy:
     def __init__(self):
         self.metal = _MetalProxy()
+
+    def clear_cache(self):
+        self.metal.clear_cache()
 
     def __getattr__(self, item):
         real = _get_real_mx()
@@ -242,7 +248,7 @@ class MLXProvider(InferenceProvider):
                 available_gb, low_memory_threshold_gb, self._model_id,
             )
             gc.collect()
-            mx.metal.clear_cache()
+            mx.clear_cache()
         logger.info("Loading MLX model: %s", self._model_id)
         self._model, self._tokenizer = mlx_lm.load(self._model_id)
         logger.info("MLX model loaded: %s", self._model_id)
@@ -258,7 +264,7 @@ class MLXProvider(InferenceProvider):
             # the whole backend with an uncatchable Metal assertion. See
             # metal_lock.py's docstring for the full incident writeup.
             async with get_metal_lock():
-                mx.metal.clear_cache()
+                mx.clear_cache()
         logger.info("MLX model unloaded and cache cleared: %s", self._model_id)
 
     def is_loaded(self) -> bool:

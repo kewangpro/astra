@@ -20,7 +20,17 @@ from pathlib import Path
 from typing import Any, Sequence
 
 _PACKAGED_SMOKE = Path(__file__).resolve().parent / "data" / "cpt_smoke.jsonl"
+_ANSI_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 _VAL_LOSS_RE = re.compile(r"Iter\s+(\d+):\s+Val loss\s+([0-9]+(?:\.[0-9]+)?)")
+# mlx-lm >= 0.32 Rich TrainUI formats (after ANSI stripping):
+#   val:   "  10    val 1.850    1.02s"
+#   train: "  10    2.123 ▼    1,234    12.3k"
+_RICH_VAL_LOSS_RE = re.compile(
+    r"^\s*(\d+)\s+val\s+([0-9]+(?:\.[0-9]+)?)\s+([0-9]+(?:\.[0-9]+)?)s\b"
+)
+_RICH_TRAIN_LOSS_RE = re.compile(
+    r"^\s*(\d+)\s+([0-9]+(?:\.[0-9]+)?)\s+[▼▲]\s+([0-9,]+)\s+([0-9.]+k)\b"
+)
 
 
 def resolve_corpus_path(
@@ -157,9 +167,45 @@ def _resolve_resume_adapter_file(adapter: Any) -> str | None:
     return str(resolve_adapter_weights_path(raw))
 
 
+def _mlx_lora_defaults() -> dict[str, Any]:
+    """Return a fresh copy of ``mlx_lm.lora.CONFIG_DEFAULTS`` without cold-importing MLX.
+
+    Cold-importing ``mlx_lm`` inside pure arg-builder helpers aborts with SIGABRT
+    under Metal-restricted sandboxes. Callers that actually train (``run_cpt_train``
+    / ``run_sft_train``) import ``mlx_lm.lora`` beforehand so it is present in
+    ``sys.modules``.
+    """
+    import copy
+
+    defaults: dict[str, Any] = {
+        "fine_tune_type": "lora",
+        "optimizer": "adam",
+        "optimizer_config": {
+            "adam": {},
+            "adamw": {},
+            "muon": {},
+            "sgd": {},
+            "adafactor": {},
+        },
+        "grad_accumulation_steps": 1,
+        "clear_cache_threshold": 0,
+        "lr_schedule": None,
+        "config": None,
+        "report_to": None,
+        "project_name": None,
+        "trust_remote_code": False,
+    }
+    mlx_lora = sys.modules.get("mlx_lm.lora")
+    cfg_defaults = getattr(mlx_lora, "CONFIG_DEFAULTS", None) if mlx_lora is not None else None
+    if isinstance(cfg_defaults, dict):
+        defaults.update(copy.deepcopy(cfg_defaults))
+    return defaults
+
+
 def build_cpt_lora_args(args: Any, data_dir: str, batch_size: int) -> argparse.Namespace:
     """mlx_lm.lora namespace. Loss covers the whole document."""
-    return argparse.Namespace(
+    ns_kwargs = _mlx_lora_defaults()
+    ns_kwargs.update(
         model=args.model,
         train=True,
         test=False,
@@ -193,11 +239,20 @@ def build_cpt_lora_args(args: Any, data_dir: str, batch_size: int) -> argparse.N
         report_to=None,
         project_name=None,
         seed=int(getattr(args, "seed", 0)),
+        trust_remote_code=bool(getattr(args, "trust_remote_code", False)),
     )
+    return argparse.Namespace(**ns_kwargs)
 
 
 class _TeeValLossWriter(io.TextIOBase):
-    """Forward stdout live while recording ``Iter N: Val loss X.XXX`` points."""
+    """Forward stdout live while recording Val loss points across mlx-lm versions.
+
+    Supports both legacy ``Iter N: Val loss X.XXX`` lines (mlx-lm < 0.32) and
+    ANSI-styled Rich ``TrainUI`` lines (mlx-lm >= 0.32). When a 0.32+ Rich
+    train/val line is seen, emits a canonical plain-text ``Iter N: Train/Val loss``
+    line so downstream log parsers and Astra's ``stdout_contract`` stay intact
+    without duplicating metrics.
+    """
 
     def __init__(self, target: Any):
         self._target = target
@@ -205,22 +260,48 @@ class _TeeValLossWriter(io.TextIOBase):
         self.val_losses: list[tuple[int, float]] = []
 
     def write(self, s: str) -> int:
-        written = self._target.write(s)
         self._buf += s
         while "\n" in self._buf:
             line, self._buf = self._buf.split("\n", 1)
-            self._scan(line)
-        return written
+            self._emit_line(line, trailing="\n")
+        return len(s)
 
     def flush(self) -> None:
         if self._buf:
-            self._scan(self._buf)
+            self._emit_line(self._buf, trailing="")
             self._buf = ""
         self._target.flush()
 
-    def _scan(self, line: str) -> None:
-        for m in _VAL_LOSS_RE.finditer(line):
-            self.val_losses.append((int(m.group(1)), float(m.group(2))))
+    def _emit_line(self, line: str, *, trailing: str) -> None:
+        clean = _ANSI_RE.sub("", line.rsplit("\r", 1)[-1])
+        legacy_matches = list(_VAL_LOSS_RE.finditer(clean))
+        if legacy_matches:
+            for m in legacy_matches:
+                self.val_losses.append((int(m.group(1)), float(m.group(2))))
+            self._target.write(line + trailing)
+            return
+
+        m_val = _RICH_VAL_LOSS_RE.match(clean)
+        if m_val:
+            it = int(m_val.group(1))
+            loss = float(m_val.group(2))
+            val_time = m_val.group(3)
+            self.val_losses.append((it, loss))
+            self._target.write(f"Iter {it}: Val loss {loss:.3f}, Val took {val_time}s\n")
+            return
+
+        m_train = _RICH_TRAIN_LOSS_RE.match(clean)
+        if m_train:
+            it = int(m_train.group(1))
+            loss = float(m_train.group(2))
+            tps = m_train.group(3)
+            toks = m_train.group(4)
+            self._target.write(
+                f"Iter {it}: Train loss {loss:.3f}, Tokens/sec {tps}, Trained tokens {toks}\n"
+            )
+            return
+
+        self._target.write(line + trailing)
 
 
 def select_best_checkpoint(
@@ -306,6 +387,8 @@ def run_cpt_train(args: Any) -> None:
     )
     if getattr(args, "no_adapter", False):
         args.adapter = None
+    import mlx_lm.lora as mlx_lora
+
     lora_args = build_cpt_lora_args(args, data_dir, batch_size)
     steps_per_eval = int(lora_args.steps_per_eval)
     print(f"Eval every {steps_per_eval} steps", flush=True)
@@ -315,8 +398,6 @@ def run_cpt_train(args: Any) -> None:
         f"rank={args.lora_rank} batch_size={batch_size} mask_prompt=False",
         flush=True,
     )
-
-    import mlx_lm.lora as mlx_lora
 
     tee = _TeeValLossWriter(sys.stdout)
     with redirect_stdout(tee):

@@ -34,3 +34,29 @@ def test_sft_train_source_selects_lowest_val_not_final():
     assert "select_best_checkpoint" in src
     assert "_TeeValLossWriter" in src
     assert "save_every {save_every} aligned to steps_per_eval" in src
+
+
+def test_sft_lora_args_includes_trust_remote_code():
+    from astratune.train_sft import build_sft_lora_args
+
+    args = type("A", (), {
+        "model": "mlx-community/gemma-4-e2b-it-4bit",
+        "save_dir": "/tmp/sft",
+        "iters": 10,
+        "val_batches": 5,
+        "learning_rate": 1e-4,
+        "steps_per_report": 5,
+        "max_seq_length": 1024,
+        "num_layers": 8,
+        "grad_checkpoint": False,
+        "lora_rank": 8,
+        "lora_scale": 20.0,
+        "lora_dropout": 0.0,
+        "mask_prompt": True,
+        "resume_adapter_file": None,
+        "seed": 42,
+    })()
+    ns = build_sft_lora_args(args, "/tmp/sft/_data", 2, steps_per_eval=5, save_every=5)
+    assert ns.trust_remote_code is False
+    assert ns.mask_prompt is True
+    assert ns.save_every == 5

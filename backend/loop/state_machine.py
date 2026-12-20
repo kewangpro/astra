@@ -341,16 +341,30 @@ _DPO_LOSS_RE = re.compile(r"Epoch\s+(\d+)/\d+\s+done\s+avg_loss=([\d.]+)")
 # is sharper than the teacher on its own tokens. Distill/RFT/DPO stay non-negative.
 # Also matches DPO ``Step N/M  epoch=…  loss=…`` (``.*?`` spans the epoch field).
 _DISTILL_LOSS_RE = re.compile(r"Step\s+(\d+)/\d+\s+.*?loss=(-?[\d.]+)")
-_MLX_TRAIN_LOSS_RE = re.compile(r"Iter\s+(\d+):\s+Train loss\s+([\d.]+)")
-_MLX_VAL_LOSS_RE = re.compile(r"Iter\s+(\d+):\s+Val loss\s+([\d.]+)")
+_MLX_TRAIN_LOSS_RE = re.compile(
+    r"(?:Iter\s+(\d+):\s+Train loss\s+([\d.]+)|^\s*(\d+)\s+([\d.]+)\s+[▼▲]\s+[0-9,]+\s+[0-9.]+k\b)",
+    re.MULTILINE,
+)
+_MLX_VAL_LOSS_RE = re.compile(
+    r"(?:Iter\s+(\d+):\s+Val loss\s+([\d.]+)|^\s*(\d+)\s+val\s+([\d.]+)\s+[\d.]+s\b)",
+    re.MULTILINE,
+)
 
 # Noise dropped when mirroring sandbox.log → type=log (HUD narrative).
-_ANSI_ESCAPE_RE = re.compile(r"\x1b\[[0-9;]*m")
+_ANSI_ESCAPE_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 _FETCHING_FILES_RE = re.compile(r"Fetching\s+\d+\s+files:", re.IGNORECASE)
 _TQDM_PROGRESS_RE = re.compile(
     r"^\d+%\|"  # "45%|████|"
     r"|it/s"    # huggingface / tqdm rate suffix
+    r"|^\s*(?:train|val)\s+[█░▏▎▍▌▋▊▉]+"  # mlx-lm >= 0.32 Rich SquareBar progress
 )
+
+
+def _extract_mlx_step_loss(match: re.Match) -> tuple[int, float]:
+    """Extract (step, loss) from legacy ``Iter N: ...`` or mlx-lm 0.32 Rich match."""
+    if match.group(1) is not None:
+        return int(match.group(1)), float(match.group(2))
+    return int(match.group(3)), float(match.group(4))
 
 # dpo_train.py prints the warm-start adapter's own pass rate before training as
 # "Baseline: X% (n/total)", and the training plan as "... total_steps=N ...".
@@ -4955,7 +4969,7 @@ class LoopStateMachine:
         return float(scored.primary)
 
     def _mlx_val_loss_from_log(self, mission_id: str) -> Optional[float]:
-        """Lowest ``Iter N: Val loss X.XXX`` scraped from sandbox.log (sft/cpt fallback)."""
+        """Lowest Val loss scraped from sandbox.log (legacy or mlx-lm 0.32 Rich)."""
         log_path = self._sandbox.get_log_path(mission_id) if self._sandbox else ""
         if not log_path or not os.path.isfile(log_path):
             log_path = os.path.join(settings.data_path, "missions", mission_id, "sandbox.log")
@@ -4963,8 +4977,9 @@ class LoopStateMachine:
             return None
         best: Optional[float] = None
         with open(log_path, "r", errors="replace") as f:
-            for match in _MLX_VAL_LOSS_RE.finditer(f.read()):
-                val = float(match.group(2))
+            clean = _ANSI_ESCAPE_RE.sub("", f.read())
+            for match in _MLX_VAL_LOSS_RE.finditer(clean):
+                _, val = _extract_mlx_step_loss(match)
                 if best is None or val < best:
                     best = val
         return best
@@ -5537,14 +5552,13 @@ class LoopStateMachine:
                     self._live_reward_rate_best[mission_id] = rate
                 pass_rate_step += 1
         elif active_t in ("sft", "cpt"):
-            for match in _MLX_TRAIN_LOSS_RE.finditer(new_output):
-                step_num = int(match.group(1))
-                loss_val = float(match.group(2))
+            clean_output = _ANSI_ESCAPE_RE.sub("", new_output)
+            for match in _MLX_TRAIN_LOSS_RE.finditer(clean_output):
+                step_num, loss_val = _extract_mlx_step_loss(match)
                 await emit_metric(mission_id, "train_loss", loss_val, step=step_num, iteration=current_iteration)
                 await emit_metric(mission_id, "loss", loss_val, step=step_num, iteration=current_iteration)
-            for match in _MLX_VAL_LOSS_RE.finditer(new_output):
-                step_num = int(match.group(1))
-                val_loss = float(match.group(2))
+            for match in _MLX_VAL_LOSS_RE.finditer(clean_output):
+                step_num, val_loss = _extract_mlx_step_loss(match)
                 await emit_metric(mission_id, "eval_loss", val_loss, step=step_num, iteration=current_iteration)
         else:
             loss_re = {

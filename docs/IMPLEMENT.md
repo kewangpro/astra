@@ -162,7 +162,7 @@ AstraRL runtime: `train_grpo_routing` / `train_grpo_traj` / `train_grpo_generic`
 
 - [x] **Step 3.1: Lead Agent (The Orchestrator)**
     - `backend/agent/inference/`: `InferenceProvider` ABC + three implementations:
-      - `MLXProvider` — native `mlx-lm` (Apple Silicon). Weights still lazy-load on first `generate()`; `mlx.core` itself is also deferred until `is_metal_available()` (Phase 73) so importing the backend in a sandbox does not SIGABRT. `mx.metal.clear_cache()` on unload, under `get_metal_lock()`.
+      - `MLXProvider` — native `mlx-lm` (Apple Silicon). Weights still lazy-load on first `generate()`; `mlx.core` itself is also deferred until `is_metal_available()` (Phase 73) so importing the backend in a sandbox does not SIGABRT. `mx.clear_cache()` (with `mx.metal.clear_cache()` fallback) on unload, under `get_metal_lock()`.
       - `MLXWorkerProvider` — same contract, model in a child process (`mlx_worker.py`); the default for `lead_provider`/`code_provider=mlx` since Phase 132 (`ASTRA_MLX_ISOLATED=false` restores in-process `MLXProvider`).
       - `VLLMProvider` — vLLM Metal (optional, 64GB+).
       - `MockProvider` — deterministic scripted responses for testing (no model weights required).
@@ -3482,3 +3482,12 @@ Supervised non-RL tasks (`ml`, `tabular`, `classification`, `regression`, `visio
 ## Now — External job discovery in `/nodes` (read-only)
 
 `GET /nodes` (`backend/schemas/node.py`, `backend/sandbox/manager.py`, `backend/routers/nodes.py`) and `NodesPanel.tsx` now surface externally launched training jobs (e.g. Ensemble CLI/SSH runs on `mac-mini-64.local`) read-only with zero changes to product scripts. `_remote_probe` collects `vm_stat` + `ps` in a single SSH call; `_parse_external_jobs` matches known training scripts/modules (`sft.py`, `rlcd.py`, `grpo.py`, `distill.py`, `astrarl.cli`, `astratune.cli`, `astrapretrain.cli`, `mlx_lm.lora`, …), extracts `--model` and adapter output dir, excludes servers (`serve_adapter.py`, `mlx_lm.server`, `ollama`, `uvicorn`, `next-server`, `mlx_worker`, `pytest`), and deduplicates against both `SandboxManager._sandboxes` and active DB mission PIDs. Verified live detecting an active `astrarl.cli grpo` run (`ensemble_fast_grpo_gemma4_e2b_v1`) on `mac-mini-64.local`.
+
+## Now — `mlx-lm 0.32.2` / `mlx 0.33.0` compatibility
+
+Upgraded `mac-mini-64.local` (`~/finetune-env`) to `mlx 0.33.0` / `mlx-lm 0.32.2` and aligned Astra across four surfaces:
+- **Strict adapter loading (`astratune/lora_io.py`)**: `apply_lora()` now calls `model.freeze()` before `linear_to_lora_layers()`, and `save_lora_checkpoint()` rejects non-`{"lora_a", "lora_b", "m"}` tensors so saved adapters pass `mlx-lm >= 0.32`'s strict `load_adapters()`.
+- **`mlx_lm.lora.run()` namespace (`astrapretrain/train_cpt.py`, `astratune/train_sft.py`)**: `_mlx_lora_defaults()` seeds `build_cpt_lora_args()` / `build_sft_lora_args()` from `sys.modules.get("mlx_lm.lora").CONFIG_DEFAULTS` (never cold-importing `mlx.core` in sandboxed unit tests) with `trust_remote_code=False` fallback.
+- **Rich `TrainUI` stdout parsing (`astrapretrain/train_cpt.py`, `backend/loop/state_machine.py`)**: `_TeeValLossWriter` strips ANSI escapes (`\x1b\[[0-9;]*[A-Za-z]`), captures `val_losses` from both legacy `Iter N: Val loss` and `0.32` Rich `TrainUI` lines, and emits canonical `Iter N: Train/Val loss` lines; `LoopStateMachine` widens `_ANSI_ESCAPE_RE`, filters Rich `SquareBar` progress noise, and parses both formats via `_extract_mlx_step_loss()`.
+- **Cleanups (`backend/agent/code_generator.py`, `mlx_provider.py`, `model_manager.py`)**: replaced invalid `--rank`/`--scale`/`--dropout` CLI flags in `_MLX_LORA_TEMPLATE` with `-c <lora_config.yaml>` and migrated `mx.metal.clear_cache()` to `mx.clear_cache()` (with fallback).
+- Verified with `.venv/bin/pytest tests/unit -q` (1688 passed), `./scripts/sync_mini_pkg.sh`, and a live 2-iter CPT smoke + `lora_io` round-trip `load_adapters` check on `mac-mini-64.local`.

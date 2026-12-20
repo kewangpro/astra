@@ -241,3 +241,48 @@ def test_update_plan_ignores_unrelated_lines():
     plan = {}
     assert update_plan_resume_cursor(plan, "Loading model: foo") is False
     assert plan == {}
+
+
+def test_apply_lora_freezes_before_linear_to_lora_and_save_rejects_non_lora(tmp_path, monkeypatch):
+    """apply_lora must freeze base params first; save_lora_checkpoint must reject non-LoRA keys."""
+    import sys
+    import types
+    import pytest
+    from astratune.lora_io import apply_lora, save_lora_checkpoint
+
+    events: list[str] = []
+
+    class _DummyModel:
+        def freeze(self):
+            events.append("freeze")
+
+        def trainable_parameters(self):
+            return {"layer.0.norm.weight": "bad"}
+
+    fake_tuner_utils = types.ModuleType("mlx_lm.tuner.utils")
+    fake_tuner_utils.linear_to_lora_layers = lambda m, n, cfg: events.append(f"lora:{n}:{cfg['rank']}")
+    fake_tuner = types.ModuleType("mlx_lm.tuner")
+    fake_tuner.utils = fake_tuner_utils
+    fake_mlx_lm = types.ModuleType("mlx_lm")
+    fake_mlx_lm.tuner = fake_tuner
+    monkeypatch.setitem(sys.modules, "mlx_lm", fake_mlx_lm)
+    monkeypatch.setitem(sys.modules, "mlx_lm.tuner", fake_tuner)
+    monkeypatch.setitem(sys.modules, "mlx_lm.tuner.utils", fake_tuner_utils)
+
+    cfg = apply_lora(_DummyModel(), 16, rank=8, scale=4.0)
+    assert events == ["freeze", "lora:16:8"]
+    assert cfg["rank"] == 8
+
+    fake_mlx = types.ModuleType("mlx")
+    fake_mx = types.ModuleType("mlx.core")
+    fake_mx.save_safetensors = lambda path, tensors: None
+    fake_utils = types.ModuleType("mlx.utils")
+    fake_utils.tree_flatten = lambda d: list(d.items())
+    fake_mlx.core = fake_mx
+    fake_mlx.utils = fake_utils
+    monkeypatch.setitem(sys.modules, "mlx", fake_mlx)
+    monkeypatch.setitem(sys.modules, "mlx.core", fake_mx)
+    monkeypatch.setitem(sys.modules, "mlx.utils", fake_utils)
+
+    with pytest.raises(ValueError, match="non-LoRA"):
+        save_lora_checkpoint(_DummyModel(), tmp_path)

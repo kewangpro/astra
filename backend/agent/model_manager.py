@@ -191,5 +191,7 @@ class ModelManager:
             # crashed the whole backend with an uncatchable Metal assertion.
             # Must hold the same lock generate()/load()/unload() use.
             async with get_metal_lock():
-                mx.metal.clear_cache()
+                clear_fn = getattr(mx, "clear_cache", None) or getattr(getattr(mx, "metal", None), "clear_cache", None)
+                if clear_fn is not None:
+                    clear_fn()
             logger.info("ModelManager: Metal cache cleared")

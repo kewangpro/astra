@@ -1556,18 +1556,16 @@ Adapter output: {checkpoint_dir}
 Telemetry URL: {api_url}/telemetry/missions/{mission_id}/metrics
 
 The script must:
-1. Import subprocess, requests, json, logging, os, re.
-2. Build and run this mlx_lm.lora command via subprocess.run (check=True):
+1. Import subprocess, requests, json, logging, os, re, yaml.
+2. Write a LoRA config YAML containing lora_parameters (rank={lora_rank}, scale={lora_scale}, dropout={lora_dropout}) and run this mlx_lm.lora command via subprocess.run (check=True):
        python -m mlx_lm.lora \\
+         -c <lora_config.yaml> \\
          --model {base_model} \\
          --train --data <parent dir of train_dataset> \\
          --adapter-path {checkpoint_dir} \\
          --batch-size {batch_size} \\
          --learning-rate {learning_rate} \\
          --iters {iters} \\
-         --rank {lora_rank} \\
-         --scale {lora_scale} \\
-         --dropout {lora_dropout} \\
          --num-layers {num_layers} \\
          --save-every {save_every} \\
          --steps-per-eval {steps_per_eval} \\
@@ -1576,7 +1574,7 @@ The script must:
          --max-seq-length {max_seq_length} \\
          {mask_prompt_flag} \\
          {grad_checkpoint_flag}
-3. Capture stdout/stderr. Parse lines matching "Val loss: <float>" to extract eval_loss.
+3. Capture stdout/stderr, strip ANSI escapes (\\x1b\\[[0-9;]*[A-Za-z]), and parse validation loss from either "Iter <n>: Val loss <float>" or mlx-lm >= 0.32 Rich "<n>  val <float>  <time>s".
 4. POST each eval_loss to the telemetry endpoint with metric name "eval_loss" and step=iteration.
 5. After training, POST the final eval_loss.
 6. Exit 0 on success, 1 on error with full traceback."""
