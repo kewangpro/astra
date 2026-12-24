@@ -36,6 +36,12 @@ _FLAG_ALIASES: dict[str, str] = {
     "K_collect": "--K-collect",
 }
 
+# Booleans whose CLI default is True and require an explicit ``--no-*`` flag when False.
+_NEGATABLE_BOOLS: dict[str, str] = {
+    "preserve_reasoning": "--no-preserve-reasoning",
+    "mask_prompt": "--no-mask-prompt",
+}
+
 
 def _astratune_map_timesteps(learner_id: str, merged: dict[str, Any], total_timesteps: int) -> None:
     if "iters" not in merged and learner_id != "mlx_dpo":
@@ -50,6 +56,7 @@ ASTRATUNE_FACADE_CONFIG = FacadeConfig(
     facade_only=_FACADE_ONLY,
     cli_module=CLI_MODULE,
     flag_aliases=_FLAG_ALIASES,
+    negatable_bools=_NEGATABLE_BOOLS,
     resolve_gym_id=None,
     map_total_timesteps=_astratune_map_timesteps,
     unknown_learner_fmt="not an AstraTune MLX learner_id: {learner_id!r}",
@@ -66,6 +73,7 @@ def kwargs_to_argv(kwargs: dict[str, Any]) -> list[str]:
         kwargs,
         facade_only=_FACADE_ONLY,
         flag_aliases=_FLAG_ALIASES,
+        negatable_bools=_NEGATABLE_BOOLS,
     )
 
 

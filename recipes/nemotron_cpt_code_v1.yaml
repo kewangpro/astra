@@ -41,4 +41,5 @@ hyperparameters:
   learning_rate: 0.00001
   batch_size: 1
   steps_per_eval: 1
+  save_every: 1
   val_split: 0.2

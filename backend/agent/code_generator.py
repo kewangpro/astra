@@ -1195,7 +1195,11 @@ learner = astratune.make(
     lora_dropout={lora_dropout},
     lora_scale={lora_scale},
     batch_size={batch_size},
+    grad_accumulation_steps={grad_accumulation_steps},
+    grad_checkpoint={grad_checkpoint},
     learning_rate={learning_rate},
+    lr_schedule="{lr_schedule}",
+    warmup_steps={warmup_steps},
     iters={iters},
     val_split={val_split},
     val_batches={val_batches},
@@ -1203,6 +1207,8 @@ learner = astratune.make(
     steps_per_report={steps_per_report},
     save_every={save_every},
     max_seq_length={max_seq_length},
+    preserve_reasoning={preserve_reasoning},
+    mask_prompt={mask_prompt},
     {resume_adapter_kwarg}
 )
 learner.learn()
@@ -4261,13 +4267,18 @@ class CodeGenerator:
         resume_adapter_kwarg = _sft_resume_adapter_kwarg(str(resume_path))
         return {
             "base_model": base_model,
-            "dataset_path": hp.get("dataset_path", "data/datasets/train.jsonl"),
+            "dataset_path": hp.get("dataset_path") or hp.get("data") or "data/datasets/train.jsonl",
             "finetune_dir": hp.get("finetune_dir", "/Users/kewang/finetune"),
             "python_bin": hp.get("python_bin", "/Users/kewang/finetune-env/bin/python"),
             "val_split": hp.get("val_split", 0.1),
             "val_batches": hp.get("val_batches", 25),
             "max_seq_length": hp.get("max_seq_length", 2048),
-            "preserve_reasoning": hp.get("preserve_reasoning", True),
+            "preserve_reasoning": bool(hp.get("preserve_reasoning", True)),
+            "mask_prompt": bool(hp.get("mask_prompt", True)),
+            "grad_checkpoint": bool(hp.get("grad_checkpoint", False)),
+            "grad_accumulation_steps": int(hp.get("grad_accumulation_steps", 1)),
+            "lr_schedule": str(hp.get("lr_schedule", "none") or "none"),
+            "warmup_steps": int(hp.get("warmup_steps", 0)),
             "lora_rank": hp.get("lora_rank", hp.get("lora_r", 16)),
             "lora_scale": hp.get("lora_scale", hp.get("lora_alpha", 32.0)),
             "lora_dropout": hp.get("lora_dropout", 0.05),

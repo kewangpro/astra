@@ -118,3 +118,92 @@ def test_sft_cli_parses_grad_accum_and_lr_schedule(monkeypatch):
     assert parsed.grad_accumulation_steps == 4
     assert parsed.lr_schedule == "cosine"
     assert parsed.warmup_steps == 20
+
+
+def test_astratune_sft_facade_emits_negated_bool_flags_and_wrapper_forwards_knobs():
+    import astratune
+    from backend.agent.code_generator import CodeGenerator, _SFT_REMOTE_WRAPPER
+    from backend.agent.code_safety_classifier import CodeSafetyClassifier
+
+    learner = astratune.make(
+        "mlx_sft",
+        finetune_dir="/Users/kewang/finetune",
+        python_bin="/Users/kewang/finetune-env/bin/python",
+        model="mlx-community/gemma-4-12B-it-4bit",
+        data="data/reasoner_gap_gemma4_12b_v7",
+        save_dir="/tmp/out",
+        preserve_reasoning=False,
+        mask_prompt=False,
+        grad_checkpoint=True,
+        grad_accumulation_steps=4,
+        lr_schedule="cosine",
+        warmup_steps=28,
+    )
+    argv = learner.build_argv()
+    assert "--no-preserve-reasoning" in argv
+    assert "--preserve-reasoning" not in argv
+    assert "--no-mask-prompt" in argv
+    assert "--mask-prompt" not in argv
+    assert "--grad-checkpoint" in argv
+    assert argv[argv.index("--grad-accumulation-steps") + 1] == "4"
+    assert argv[argv.index("--lr-schedule") + 1] == "cosine"
+    assert argv[argv.index("--warmup-steps") + 1] == "28"
+
+    cg = CodeGenerator.__new__(CodeGenerator)
+    ctx = cg._build_sft_context(
+        "m_sft_audit",
+        {
+            "recipe": "nemotron_sft_replay_v1",
+            "task_type": "sft",
+            "hyperparameters": {
+                "preserve_reasoning": False,
+                "grad_checkpoint": True,
+                "grad_accumulation_steps": 4,
+                "lr_schedule": "cosine",
+                "warmup_steps": 12,
+            },
+        },
+        "/Users/kewang/finetune/adapters/astra_m_sft_iter0",
+    )
+    assert ctx["dataset_path"] == "data/astradata/nemotron_post_training/1/sft.jsonl"
+    code = _SFT_REMOTE_WRAPPER.format(**ctx)
+    assert "preserve_reasoning=False" in code
+    assert "grad_checkpoint=True" in code
+    assert "grad_accumulation_steps=4" in code
+    assert 'lr_schedule="cosine"' in code
+    assert "warmup_steps=12" in code
+    assert CodeSafetyClassifier._static_check(code).safe
+
+
+def test_all_recipes_pass_schema_audit():
+    import yaml
+
+    legacy_keys = {"lora_r", "lora_alpha", "num_epochs", "save_steps", "eval_steps", "per_device_train_batch_size"}
+    mlx_tasks = {"sft", "cpt", "rpt", "mlx_lora", "grpo", "agrpo", "star", "dpo", "rlcd", "opd"}
+    recipe_dir = Path("/Users/kewang/PyProjects/astra/recipes")
+    files = sorted(recipe_dir.glob("*.yaml"))
+    assert len(files) >= 30
+
+    for path in files:
+        doc = yaml.safe_load(path.read_text(encoding="utf-8"))
+        assert doc["name"] == path.stem, f"{path.name}: name mismatch"
+        assert doc.get("task_type"), f"{path.name}: missing task_type"
+        assert doc.get("target_metric"), f"{path.name}: missing target_metric"
+        mc = doc.get("metric_ceiling")
+        if mc is not None:
+            assert isinstance(mc, dict), f"{path.name}: metric_ceiling must be a dict, got {type(mc).__name__}"
+        hp = doc.get("hyperparameters") or {}
+        tt = doc["task_type"]
+        lid = str(doc.get("learner_id") or "")
+        if lid.startswith("mlx_") or tt in mlx_tasks:
+            bad_legacy = legacy_keys.intersection(hp)
+            assert not bad_legacy, f"{path.name}: legacy PEFT keys {bad_legacy}"
+            bm = hp.get("base_model")
+            if bm:
+                assert str(bm).startswith("mlx-community/"), f"{path.name}: non-MLX base_model {bm!r}"
+        if tt in ("sft", "cpt", "mlx_lora"):
+            assert "save_every" in hp and "steps_per_eval" in hp, f"{path.name}: missing save_every/steps_per_eval"
+            assert hp["save_every"] == hp["steps_per_eval"], f"{path.name}: save_every != steps_per_eval"
+        if tt == "sft":
+            assert "dataset_path" in hp, f"{path.name}: SFT recipe must set dataset_path"
+            assert "num_layers" in hp and "iters" in hp and "mask_prompt" in hp, f"{path.name}: missing MLX SFT keys"

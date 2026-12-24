@@ -29,4 +29,5 @@ hyperparameters:
   exploration_final_eps: 0.02
   total_timesteps: 300000
 
-metric_ceiling: 200.0
+metric_ceiling:
+  score: 200.0

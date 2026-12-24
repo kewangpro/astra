@@ -516,7 +516,7 @@ block holds the settings:
 | Recipe | Task | Model / data | Goal | Key design |
 |--------|------|--------------|------|------------|
 | `mlx_lora_v1` | `mlx_lora` (`mlx_sft`) | `gemma-3-12b-it-4bit`; prompt/completion JSONL | `eval_loss` ≤ 1.5 and `robustness_pass_rate` | Local LoRA via the SFT runner; `best/` is lowest Val loss; `save_every` matches `steps_per_eval` 100 |
-| `sft_llama_lora_v1` | `sft` | `Llama-3.1-8B`; `train.jsonl` | `eval_loss` ≤ 1.2 and `robustness_pass_rate` | QLoRA; complete only if `robustness_context` holds vs baseline |
+| `sft_llama_lora_v1` | `sft` (`mlx_sft`) | `Meta-Llama-3.1-8B-Instruct-4bit`; `train.jsonl` | `eval_loss` ≤ 1.2 and `robustness_pass_rate` | MLX LoRA; `best/` lowest Val loss; complete only if `robustness_context` holds vs baseline |
 | `reasoning_star_v1` | `star` (`mlx_star`) | `gemma-3-1b-it-4bit`; exact-match cases | `pass_rate` ≥ 0.75 | STaR with rationalization |
 | `reasoning_star_smoke_v1` | `star` | same, 2 iterations | `pass_rate` ≥ 0.01 | Wiring check |
 | `cpt_smoke_v1` | `cpt` (`mlx_cpt`) | `gemma-3-1b-it-4bit`; `cpt_smoke.jsonl` | `eval_loss` ≤ 10 and `robustness_pass_rate` | Full-sequence cross-entropy on a handful of `{"text"}` documents (1 iteration). Not `path_verify`; `robustness_context` must not drop vs baseline |
@@ -536,8 +536,10 @@ block holds the settings:
   gradient checkpointing, `mask_prompt` on (loss only on the completion). Validation: 25 batches every 100 steps.
   `save_every` is 100, matching `steps_per_eval`, so the lowest Val-loss snapshot can become `best/`.
   `eval_loss` is lower-is-better, so the target is an upper bound. Completion also requires `robustness_context` not to drop vs the run baseline.
-- **`sft_llama_lora_v1`:** LoRA r=16, α=32, dropout 0.05, lr 2e-4, 3 epochs, batch 4, 10% validation split, max
-  sequence 4096, `preserve_reasoning` on. It is dispatched by name; there is no env-map default for plain `sft`.
+- **`sft_llama_lora_v1`:** MLX LoRA on `Meta-Llama-3.1-8B-Instruct-4bit`: 16 layers, rank 16, scale 20.0,
+  dropout 0.05, lr 5e-5, 300 iterations, batch 2 × grad accum 2, gradient checkpointing, 10% validation split
+  (`save_every` = `steps_per_eval` = 50), max sequence 2048, `mask_prompt` and `preserve_reasoning` on. It is
+  dispatched by name; there is no env-map default for plain `sft`.
 - **`reasoning_star_v1`:** Self-Taught Reasoner on exact-match arithmetic and logic JSONL cases. It samples
   `k_samples` 4 rationales per case (temperature 1.0); failed direct rollouts are retried with a hinted prompt
   (`rationalize_temp` 0.8, via `rationalize_hint`). 40 iterations. Bind

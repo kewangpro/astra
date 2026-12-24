@@ -1,28 +1,35 @@
 name: sft_llama_lora_v1
-version: "1.0.0"
+version: "2.0.0"
 created_at: "2026-06-14"
 task_type: sft
 learner_id: mlx_sft
 domain: NLP
-description: "Standard QLoRA fine-tuning recipe for Llama-3 class models with held-out validation and reasoning traces."
+description: "MLX LoRA SFT recipe for Llama-3.1-8B-Instruct (4-bit) with held-out validation and reasoning traces."
 
 hyperparameters:
-  base_model: meta-llama/Llama-3.1-8B
+  base_model: mlx-community/Meta-Llama-3.1-8B-Instruct-4bit
   finetune_dir: /Users/kewang/finetune
   astra_pkg_root: /Users/kewang/astra-pkg
   python_bin: /Users/kewang/finetune-env/bin/python
   dataset_path: data/datasets/train.jsonl
-  lora_r: 16
-  lora_alpha: 32
+  no_adapter: true
+  num_layers: 16
+  lora_rank: 16
+  lora_scale: 20.0
   lora_dropout: 0.05
-  batch_size: 4
-  learning_rate: 0.0002
-  num_epochs: 3
-  save_steps: 200
-  eval_steps: 50
+  batch_size: 2
+  grad_accumulation_steps: 2
+  grad_checkpoint: true
+  learning_rate: 0.00005
+  iters: 300
+  save_every: 50
+  steps_per_eval: 50
+  steps_per_report: 10
   val_split: 0.1
-  max_seq_length: 4096
+  val_batches: 25
+  max_seq_length: 2048
   preserve_reasoning: true
+  mask_prompt: true
 
 eval_suite: robustness_context
 suite_rev: 1
@@ -31,4 +38,7 @@ capability_suite: robustness_context
 target_metric:
   eval_loss: 1.2
   robustness_pass_rate: 0.0
+
+metric_ceiling:
+  eval_loss: 1.2
 

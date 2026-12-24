@@ -29,6 +29,7 @@ class FacadeConfig:
     facade_only: frozenset[str]
     cli_module: str = ASTRARL_CLI_MODULE
     flag_aliases: Mapping[str, str] = field(default_factory=dict)
+    negatable_bools: Mapping[str, str] = field(default_factory=dict)
     resolve_gym_id: Optional[Callable[..., str]] = None
     # ``(learner_id, merged_kwargs, total_timesteps) -> None`` mutates merged in place.
     map_total_timesteps: Optional[Callable[[str, dict[str, Any], int], None]] = None
@@ -85,10 +86,12 @@ def kwargs_to_argv(
     *,
     facade_only: Optional[frozenset[str]] = None,
     flag_aliases: Optional[Mapping[str, str]] = None,
+    negatable_bools: Optional[Mapping[str, str]] = None,
 ) -> list[str]:
-    """Map facade/recipe kwargs to CLI argv (booleans → store_true flags)."""
+    """Map facade/recipe kwargs to CLI argv (booleans → store_true or negated flags)."""
     only = facade_only if facade_only is not None else _ASTRARL_FACADE_ONLY
     aliases = flag_aliases if flag_aliases is not None else {}
+    neg_bools = negatable_bools if negatable_bools is not None else {}
     cold = bool(kwargs.get("no_adapter") or kwargs.get("no_warmstart"))
     argv: list[str] = []
     for key, val in kwargs.items():
@@ -103,6 +106,8 @@ def kwargs_to_argv(
         if isinstance(val, bool):
             if val:
                 argv.append(flag)
+            elif key in neg_bools:
+                argv.append(neg_bools[key])
             continue
         argv.extend([flag, str(val)])
     return argv
@@ -181,6 +186,7 @@ class MLXLearnerFacade:
                 merged,
                 facade_only=self.config.facade_only,
                 flag_aliases=self.config.flag_aliases,
+                negatable_bools=self.config.negatable_bools,
             )
         )
         extra_argv = merged.get("extra_argv") or self.kwargs.get("extra_argv")

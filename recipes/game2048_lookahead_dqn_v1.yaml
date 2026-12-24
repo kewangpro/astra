@@ -25,4 +25,5 @@ hyperparameters:
   epsilon_decay: 0.9997
   ac_telemetry_interval: 25
 
-metric_ceiling: 32768.0
+metric_ceiling:
+  score: 32768.0

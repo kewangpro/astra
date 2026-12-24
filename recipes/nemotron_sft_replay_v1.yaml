@@ -29,7 +29,7 @@ hyperparameters:
   python_bin: /Users/kewang/finetune-env/bin/python
   astra_pkg_root: /Users/kewang/astra-pkg
   no_adapter: true
-  data: data/astradata/nemotron_post_training/1/sft.jsonl
+  dataset_path: data/astradata/nemotron_post_training/1/sft.jsonl
   dataset_id: nemotron_post_training
   dataset_rev: 1
   max_docs: 256
@@ -41,4 +41,6 @@ hyperparameters:
   learning_rate: 0.00001
   batch_size: 1
   steps_per_eval: 1
+  save_every: 1
   val_split: 0.2
+  mask_prompt: true
