@@ -124,6 +124,35 @@ def prepare_dataset_dir(
     return out_data_dir, eff_batch_size
 
 
+def _build_lr_schedule_config(args: Any) -> dict[str, Any] | None:
+    """Build an ``mlx_lm.lora`` ``lr_schedule`` dict from CLI args."""
+    sched = getattr(args, "lr_schedule", None)
+    if sched is None:
+        return None
+    if isinstance(sched, dict):
+        return sched
+    name = str(sched).strip().lower()
+    if not name or name == "none":
+        return None
+    if name == "cosine":
+        lr = float(args.learning_rate)
+        iters = max(1, int(args.iters))
+        raw_warmup = int(getattr(args, "warmup_steps", 0) or 0)
+        warmup = raw_warmup if raw_warmup > 0 else (max(1, iters // 10) if iters >= 10 else 0)
+        warmup = min(warmup, max(0, iters - 1))
+        decay_steps = max(1, iters - warmup)
+        end_lr = lr * 0.1
+        cfg: dict[str, Any] = {
+            "name": "cosine_decay",
+            "arguments": [lr, decay_steps, end_lr],
+        }
+        if warmup > 0:
+            cfg["warmup"] = warmup
+            cfg["warmup_init"] = end_lr
+        return cfg
+    raise ValueError(f"Unsupported lr_schedule {sched!r}: expected 'none' or 'cosine'")
+
+
 def build_sft_lora_args(
     args: Any,
     data_dir: str,
@@ -134,6 +163,8 @@ def build_sft_lora_args(
 ) -> argparse.Namespace:
     """Build an ``mlx_lm.lora`` namespace seeded from ``CONFIG_DEFAULTS``."""
     ns_kwargs = _mlx_lora_defaults()
+    grad_accum = max(1, int(getattr(args, "grad_accumulation_steps", 1) or 1))
+    lr_schedule = _build_lr_schedule_config(args)
     ns_kwargs.update(
         model=args.model,
         train=True,
@@ -153,9 +184,9 @@ def build_sft_lora_args(
         max_seq_length=args.max_seq_length,
         num_layers=args.num_layers,
         grad_checkpoint=args.grad_checkpoint,
-        grad_accumulation_steps=1,
+        grad_accumulation_steps=grad_accum,
         clear_cache_threshold=0,
-        lr_schedule=None,
+        lr_schedule=lr_schedule,
         lora_parameters={
             "rank": args.lora_rank,
             "scale": args.lora_scale,
@@ -207,11 +238,30 @@ def run_sft_train(args) -> None:
         save_every=save_every,
     )
 
-    print(f"Starting MLX SFT training: model={args.model} iters={args.iters} lr={args.learning_rate} rank={args.lora_rank} batch_size={effective_batch_size}")
+    print(f"Starting MLX SFT training: model={args.model} iters={args.iters} lr={args.learning_rate} rank={args.lora_rank} batch_size={effective_batch_size} grad_accum={lora_args.grad_accumulation_steps} lr_schedule={getattr(args, 'lr_schedule', 'none')}")
     sys.stdout.flush()
     tee = _TeeValLossWriter(sys.stdout)
-    with redirect_stdout(tee):
-        mlx_lora.run(lora_args)
+    orig_load = mlx_lora.load
+    if not bool(getattr(args, "preserve_reasoning", True)):
+        def _load_no_think(*la, **lk):
+            model, tok = orig_load(*la, **lk)
+            orig_apply = getattr(tok, "apply_chat_template", None)
+            if callable(orig_apply):
+                def _apply_no_think(*aa, **ak):
+                    ak.setdefault("enable_thinking", False)
+                    try:
+                        return orig_apply(*aa, **ak)
+                    except TypeError:
+                        ak.pop("enable_thinking", None)
+                        return orig_apply(*aa, **ak)
+                tok.apply_chat_template = _apply_no_think
+            return model, tok
+        mlx_lora.load = _load_no_think
+    try:
+        with redirect_stdout(tee):
+            mlx_lora.run(lora_args)
+    finally:
+        mlx_lora.load = orig_load
     tee.flush()
 
     # best/ is the lowest Val-loss numbered snapshot, not the final adapter.

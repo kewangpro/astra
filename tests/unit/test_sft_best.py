@@ -60,3 +60,61 @@ def test_sft_lora_args_includes_trust_remote_code():
     assert ns.trust_remote_code is False
     assert ns.mask_prompt is True
     assert ns.save_every == 5
+    assert ns.grad_accumulation_steps == 1
+    assert ns.lr_schedule is None
+
+
+def test_sft_lora_args_grad_accum_and_cosine_lr_schedule():
+    from astratune.train_sft import build_sft_lora_args
+
+    args = type("A", (), {
+        "model": "mlx-community/gemma-4-12B-it-4bit",
+        "save_dir": "/tmp/sft12b",
+        "iters": 280,
+        "val_batches": 10,
+        "learning_rate": 1.5e-5,
+        "steps_per_report": 10,
+        "max_seq_length": 2048,
+        "num_layers": 24,
+        "grad_checkpoint": True,
+        "grad_accumulation_steps": 4,
+        "lr_schedule": "cosine",
+        "warmup_steps": 28,
+        "lora_rank": 16,
+        "lora_scale": 16.0,
+        "lora_dropout": 0.05,
+        "mask_prompt": True,
+        "resume_adapter_file": None,
+        "seed": 42,
+    })()
+    ns = build_sft_lora_args(args, "/tmp/sft12b/_data", 1, steps_per_eval=40, save_every=40)
+    assert ns.grad_accumulation_steps == 4
+    assert isinstance(ns.lr_schedule, dict)
+    assert ns.lr_schedule["name"] == "cosine_decay"
+    assert ns.lr_schedule["arguments"][0] == 1.5e-5
+    assert ns.lr_schedule["arguments"][1] == 280 - 28
+    assert ns.lr_schedule["warmup"] == 28
+
+
+def test_sft_cli_parses_grad_accum_and_lr_schedule(monkeypatch):
+    import sys
+    sys.path.insert(0, "/Users/kewang/PyProjects/ensemble/finetune")
+    import sft as ensemble_sft
+
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "sft.py",
+            "--model", "mlx-community/gemma-4-12B-it-4bit",
+            "--data", "data/reasoner_gap_gemma4_12b_v7",
+            "--save-dir", "/tmp/out",
+            "--grad-accumulation-steps", "4",
+            "--lr-schedule", "cosine",
+            "--warmup-steps", "20",
+        ],
+    )
+    parsed = ensemble_sft.parse_args()
+    assert parsed.grad_accumulation_steps == 4
+    assert parsed.lr_schedule == "cosine"
+    assert parsed.warmup_steps == 20
