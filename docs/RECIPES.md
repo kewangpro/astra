@@ -122,7 +122,7 @@ Only auto-crystallized records can be deleted from the library. Hand-written YAM
 
 ## 4. The recipes
 
-29 platform recipes in five families. [§4.0](#40-environment-reference-rl-games) documents the action space,
+35 platform recipes in five families. [§4.0](#40-environment-reference-rl-games) documents the action space,
 observation, reward, and episode rules of every RL environment they train on.
 
 | Family | Recipes |
