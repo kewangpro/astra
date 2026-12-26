@@ -39,6 +39,7 @@ function recipeAlgorithm(r: Recipe): string {
     embed: "embedding",
     rerank: "reranker",
     hstu: "HSTU",
+    lstm: "LSTM",
   };
   if (byWorker[taskType]) return byWorker[taskType];
   if (taskType === "rl") {
@@ -124,7 +125,7 @@ export default function RecipesPage() {
       setDispatching(recipeName);
       const recipe = recipes.find((r) => r.name === recipeName);
       const tt = (taskType || String(recipe?.content?.task_type || "")).toLowerCase();
-      const needsPlugin = tt && !["rl", "ml", "hstu", "embed", "rerank", "mlx_lora"].includes(tt);
+      const needsPlugin = tt && !["rl", "ml", "hstu", "lstm", "embed", "rerank", "mlx_lora"].includes(tt);
       let opts: { use_case?: string } | undefined;
       if (needsPlugin) {
         const defaultUc = (recipe?.product || "").trim();

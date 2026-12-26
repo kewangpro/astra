@@ -31,12 +31,12 @@ Not every recipe uses every field.
 | `env_kwargs` | Environment constructor arguments (reward weights, `max_steps`, `scramble_moves`, and so on). |
 | `reward_shaping` | Shaping weights, mirrored into the environment. |
 | `curriculum.phases` | Ordered phases. Each phase carries env kwargs plus a `timesteps` budget. Phases may add `advance_when` (a metric gate) and `gate_window` (episodes in the rolling window). |
-| `target_metric` | Default goal threshold. The mission completes when every declared key is met. Lower-is-better keys include `eval_loss`, `loss`, `perplexity`, `brier`, `ece`, and `nll`. |
+| `target_metric` | Default goal threshold. The mission completes when every declared key is met. Lower-is-better keys include `eval_loss`, `loss`, `perplexity`, `brier`, `ece`, `nll`, `mae`, and `mae_ratio`. |
 | `metric_ceiling` | Create-time bound on the target. For higher-is-better keys it is the best allowed target. For lower-is-better keys it is the worst allowed target. Also used for normalization and the metric-gap display. |
 | `capability_suite` | Optional AstraEval suite the loop runs after SFT / CPT / `mlx_lora` train. Platform recipes stamp `robustness_context`. Completion requires the capability score to be present and not worse than the run baseline. A declared `robustness_pass_rate: 0.0` is a presence floor; the baseline comparison is the survival gate. |
 | `eval_lookahead` | Optional. Greedy lookahead depth for goal eval and play; default 0 (policy only). |
 | `autodidactic` | Optional. Settings block for `trainer_type: autodidactic_value` (§4.5). |
-| `dataset_id`/`dataset_rev`, `eval_suite`/`suite_rev` | Pinned data and eval (AstraData / AstraEval). HSTU / CPT / RPT use these; platform Gym recipes stamp per-env suites (`snake`, `tetris`, `game2048`, `rubiks_cube`, MinAtar / Pac-Man / `agent_gym`) so create-time ceilings and loop gates come from AstraEval. |
+| `dataset_id`/`dataset_rev`, `eval_suite`/`suite_rev` | Pinned data and eval (AstraData / AstraEval). HSTU / LSTM / CPT / RPT / RLCD use these; platform Gym recipes stamp per-env suites (`snake`, `tetris`, `game2048`, `rubiks_cube`, MinAtar / Pac-Man / `agent_gym`) so create-time ceilings and loop gates come from AstraEval. |
 | `provenance` | Where the values came from, for example a mission id and its best score. |
 
 ---
@@ -78,6 +78,7 @@ flowchart LR
 | `MultiTurnAgentGym-v0` (and aliases) | `agent_gym_ppo_v1` |
 | `agrpo` | `agent_gym_agrpo_v1` |
 | `hstu` | `hstu_ml1m_v1` |
+| `lstm` | `lstm_spy_return_v1` |
 | `mlx_lora` | `mlx_lora_v1` |
 | `rpt`, `cpt` | `rpt_smoke_v1`, `cpt_smoke_v1` |
 
@@ -93,7 +94,7 @@ Recipes **without** a default mapping are reached by name: `rubiks_ppo_deep_v1`,
 | `env_kwargs` | Plan values win. Recipe values fill keys the plan did not set. |
 | RL `hyperparameters` | Recipe values fill keys the plan did not set, but only when the recipe's `algorithm` matches the plan. A mismatch falls back to SB3 defaults. |
 | `trainer_type` | The plan's value wins. If the plan has none, the recipe's value is injected by the state machine. |
-| LM task types (`dpo`, `grpo`, `agrpo`, `distill`, `rft`, `opd`, `rlcd`, `prompt`, `star`, `rpt`, `cpt`, `embed`, `rerank`, `hstu`) | The recipe is **authoritative**. Recipe-dispatched single-stage finetunes seed YAML HPs + `learner_id`/`gym_id` at create and skip Lead Agent HP invention on iteration 0; pivots may only override a small per-task safelist (`_FINETUNE_PIVOT_RANGES_BY_TASK`), and values matching the recipe's own YAML (e.g. smoke `iters: 1`) are never clamped up to pivot floors. |
+| LM task types (`dpo`, `grpo`, `agrpo`, `distill`, `rft`, `opd`, `rlcd`, `prompt`, `star`, `rpt`, `cpt`, `embed`, `rerank`, `hstu`, `lstm`) | The recipe is **authoritative**. Recipe-dispatched single-stage finetunes seed YAML HPs + `learner_id`/`gym_id` at create and skip Lead Agent HP invention on iteration 0; pivots may only override a small per-task safelist (`_FINETUNE_PIVOT_RANGES_BY_TASK`), and values matching the recipe's own YAML (e.g. smoke `iters: 1`) are never clamped up to pivot floors. |
 | `sft`, `mlx_lora` | Recipe values act as defaults; the plan can override them. |
 
 ---
@@ -106,7 +107,7 @@ Recipes **without** a default mapping are reached by name: `rubiks_ppo_deep_v1`,
   - It runs automatically only when `auto_crystallize` is enabled. **That setting defaults to off**, so by default
     nothing is written unless you call `POST /recipes/crystallize/{mission_id}`.
   - It is skipped for task types that dispatch from a fixed recipe: `dpo`, `grpo`, `agrpo`, `distill`, `rft`, `opd`,
-    `rlcd`, `prompt`, `sft`, `post-training`, `star`, `rpt`, `cpt`, `embed`, `rerank`, `hstu`.
+    `rlcd`, `prompt`, `sft`, `post-training`, `star`, `rpt`, `cpt`, `embed`, `rerank`, `hstu`, `lstm`.
   - The output carries hyperparameters, curriculum, `trainer_type`, `env_id`, target metric, lessons, and provenance. It does
     **not** copy `env_kwargs`, `reward_shaping`, or an `autodidactic:` block. The hand-written recipes remain the
     canonical source for those.
@@ -122,7 +123,7 @@ Only auto-crystallized records can be deleted from the library. Hand-written YAM
 
 ## 4. The recipes
 
-35 platform recipes in five families. [§4.0](#40-environment-reference-rl-games) documents the action space,
+36 platform recipes in five families. [§4.0](#40-environment-reference-rl-games) documents the action space,
 observation, reward, and episode rules of every RL environment they train on.
 
 | Family | Recipes |
@@ -131,7 +132,7 @@ observation, reward, and episode rules of every RL environment they train on.
 | [Tetris, 2048, MinAtar, Grid Pac-Man](#42-tetris-2048-minatar-grid-pac-man) | `tetris_actor_critic_v1`, `game2048_dqn_v1`, `game2048_lookahead_dqn_v1`, six MinAtar DQN recipes, `grid_pacman_dqn_v1` |
 | [Rubik's Cube](#43-rubiks-cube) | `rubiks_dqn_v1`, `rubiks_ppo_v1`, `rubiks_ppo_deep_v1`, `rubiks_ppo_gated_v1`, `rubiks_autodidactic_v1` |
 | [Agentic](#44-agentic) | `agent_gym_ppo_v1`, `agent_gym_agrpo_v1`, `agent_gym_agrpo_smoke_v1` |
-| [Language-model, pretraining, recommender](#45-language-model-pretraining-recommender) | `mlx_lora_v1`, `sft_llama_lora_v1`, `reasoning_star_v1`, `reasoning_star_smoke_v1`, `cpt_smoke_v1`, `cpt_wikitext_v1`, `rpt_smoke_v1`, `rpt_reasoning_v1`, `grpo_packed_async_smoke_v1`, `grft_harvest_smoke_v1`, `nemotron_rpt_math_v1`, `nemotron_cpt_code_v1`, `nemotron_rlvr_grpo_v1`, `nemotron_sft_replay_v1`, `hstu_ml1m_v1` |
+| [Language-model, pretraining, recommender](#45-language-model-pretraining-recommender) | `mlx_lora_v1`, `sft_llama_lora_v1`, `reasoning_star_v1`, `reasoning_star_smoke_v1`, `cpt_smoke_v1`, `cpt_wikitext_v1`, `rpt_smoke_v1`, `rpt_reasoning_v1`, `grpo_packed_async_smoke_v1`, `grft_harvest_smoke_v1`, `nemotron_rpt_math_v1`, `nemotron_cpt_code_v1`, `nemotron_rlvr_grpo_v1`, `nemotron_sft_replay_v1`, `hstu_ml1m_v1`, `lstm_spy_return_v1` |
 
 ### 4.0 Environment reference (RL games)
 
@@ -531,6 +532,7 @@ block holds the settings:
 | `nemotron_sft_replay_v1` | `sft` | `nemotron_post_training@1` | `eval_loss` ≤ 20 and `robustness_pass_rate` | Bounded post-training SFT replay; `best/` is lowest Val loss |
 | `rpt_reasoning_v1` | `rpt` (`mlx_rpt`) | `DeepSeek-R1-Distill-Qwen-1.5B-4bit`; `rpt_gsm8k@1` | `reward_rate` ≥ 0.35 | Entropy-filtered prefix GRPO ($G=4$, `max_tokens=256`, DAPO clip-higher `[0.2, 0.28]`, 4 prefixes/step) |
 | `hstu_ml1m_v1` (v1.2.0) | `hstu` | MovieLens-1M | `hr_at_10` ≥ 0.05 (0.35) | From-scratch HSTU next-item model |
+| `lstm_spy_return_v1` | `lstm` | SPY daily (`spy_daily@1`) | `mae` ≤ 0.0075 and `mae_ratio` ≤ 1.0 | From-scratch LSTM next-day log-return forecast |
 
 - **`mlx_lora_v1`:** LoRA rank 8, scale 20, 16 layers, lr 1e-5, 600 iterations, batch 1, max sequence 2560,
   gradient checkpointing, `mask_prompt` on (loss only on the completion). Validation: 25 batches every 100 steps.
@@ -608,6 +610,13 @@ block holds the settings:
   `dataset_id`@`dataset_rev` (`hstu_ml1m`@1, no silent re-download without a revision bump), and the goal metric
   comes from the AstraEval suite `hstu_hr10`@1 (HR@10). It runs in the local sandbox, not on the Mini's MLX stack. The
   recipe is authoritative.
+- **`lstm_spy_return_v1`:** LSTM (`lookback` 32, `hidden_size` 64, 2 layers, dropout 0.1) trained from scratch
+  with a PyTorch loop (`backend/trainers/lstm_train.py`), 20 epochs, batch 64, lr 1e-3. It predicts the next
+  SPY daily log return. Data is pinned by `dataset_id`@`dataset_rev` (`spy_daily`@1, closes through 2026-12-24).
+  The chronological split is train through 2019, val through 2022, then test. The goal metrics come from the
+  AstraEval suite `spy_return_mae`@1: held-out `mae` and `mae_ratio` against the naive last-value baseline.
+  Both are lower-is-better. It runs in the local sandbox, not on the Mini's MLX stack. The recipe is
+  authoritative. This is a forecasting demo, not a trading system.
 
 ---
 

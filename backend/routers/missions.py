@@ -130,6 +130,7 @@ _GOAL_METHOD_PATTERNS: tuple[tuple[str, re.Pattern[str], int], ...] = (
     ("sft", re.compile(r"\b(?:supervised\s+fine[- ]?tuning|sft)\b"), 2),
     ("mlx_lora", re.compile(r"\bmlx[-_ ]lora\b"), 2),
     ("hstu", re.compile(r"\b(?:hstu|movielens)\b|generative\s+recommend"), 2),
+    ("lstm", re.compile(r"\blstm\b|\bstock\b|\bspy\b|stock\s+price"), 2),
     ("ml", re.compile(r"\b(?:scikit-learn|sklearn|classifier|randomforest|logisticregression|iris|digits|breast_cancer|wine)\b"), 2),
 )
 

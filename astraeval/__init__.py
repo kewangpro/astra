@@ -7,11 +7,13 @@ from astraeval.registry import ensure_suite, get_suite, parse_suite_ref, tournam
 from astraeval.suites.gym import GymSuite, suite_id_for_env
 from astraeval.suites.hstu_hr10 import HstuHr10Suite
 from astraeval.suites.routing_bare import RoutingBareEvalSuite
+from astraeval.suites.spy_return_mae import SpyReturnMaeSuite
 
 __all__ = [
     "GymSuite",
     "HstuHr10Suite",
     "RoutingBareEvalSuite",
+    "SpyReturnMaeSuite",
     "Suite",
     "SuiteResult",
     "ensure_suite",

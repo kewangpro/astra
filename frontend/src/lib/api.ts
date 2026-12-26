@@ -151,6 +151,21 @@ export interface ModelInferRequest {
   temperature?: number;
 }
 
+export interface ModelInspectResponse {
+  model_id: string;
+  domain: string;
+  surface: string;
+  title: string;
+  summary: string;
+  dataset_id?: string | null;
+  dataset_rev?: number | null;
+  suite_id?: string | null;
+  metrics: Record<string, number>;
+  hyperparameters: Record<string, unknown>;
+  target_metric?: Record<string, number> | null;
+  mission_id?: string | null;
+}
+
 export interface ModelInferResponse {
   completion: string;
   prompt_used: string;
@@ -270,6 +285,8 @@ export const api = {
     }),
   deleteModel: (id: string) =>
     req<void>(`/registry/models/${id}`, { method: "DELETE" }),
+  inspectModel: (id: string) =>
+    req<ModelInspectResponse>(`/registry/models/${id}/inspect`),
   inferModel: (id: string, body: ModelInferRequest) =>
     req<ModelInferResponse>(`/registry/models/${id}/infer`, {
       method: "POST",

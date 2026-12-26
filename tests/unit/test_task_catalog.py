@@ -27,6 +27,7 @@ def test_catalog_matches_the_task_algorithm_table():
         ("Classical ML", [("random forest", "ml")]),
         ("Retrieval", [("embedding", "embed"), ("reranker", "rerank")]),
         ("Generative recommendation", [("HSTU", "hstu")]),
+        ("Time-series forecasting", [("LSTM", "lstm")]),
     ]
 
 

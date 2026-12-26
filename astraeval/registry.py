@@ -7,6 +7,7 @@ from astraeval.protocol import Suite
 from astraeval.suites.cpt_perplexity import CptPerplexitySuite
 from astraeval.suites.decision_calib import DecisionCalibSuite
 from astraeval.suites.hstu_hr10 import HstuHr10Suite
+from astraeval.suites.spy_return_mae import SpyReturnMaeSuite
 from astraeval.suites.robustness_context import RobustnessContextSuite
 from astraeval.suites.routing_bare import RoutingBareEvalSuite
 from astraeval.suites.rpt_prefix import RptPrefixSuite
@@ -14,6 +15,7 @@ from astraeval.suites.gym import GYM_SPECS, _GymSuiteFactory
 
 _SUITE_TYPES: Dict[str, Any] = {
     "hstu_hr10": HstuHr10Suite,
+    "spy_return_mae": SpyReturnMaeSuite,
     "routing_bare": RoutingBareEvalSuite,
     "cpt_perplexity": CptPerplexitySuite,
     "decision_calib": DecisionCalibSuite,

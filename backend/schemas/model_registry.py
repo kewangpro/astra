@@ -92,3 +92,18 @@ class ModelInferResponse(BaseModel):
     adapter: Optional[str] = None
     base_model: Optional[str] = None
 
+
+class ModelInspectResponse(BaseModel):
+    model_id: str
+    domain: str
+    surface: str
+    title: str
+    summary: str
+    dataset_id: Optional[str] = None
+    dataset_rev: Optional[int] = None
+    suite_id: Optional[str] = None
+    metrics: dict[str, float] = Field(default_factory=dict)
+    hyperparameters: dict = Field(default_factory=dict)
+    target_metric: Optional[dict[str, float]] = None
+    mission_id: Optional[str] = None
+

@@ -181,6 +181,7 @@ def test_infer_task_type_from_goal():
     assert _infer_task_type_from_goal("Train a Snake-v0 PPO agent to achieve 100 food eaten") == "rl"
     assert _infer_task_type_from_goal("Train HSTU on MovieLens-1M to reach HR@10 0.30") == "hstu"
     assert _infer_task_type_from_goal("generative recommenders HSTU fine-tuning") == "hstu"
+    assert _infer_task_type_from_goal("Train an LSTM on SPY daily returns") == "lstm"
 
 
 def test_infer_task_type_does_not_misroute_grpo_or_rpt_as_distill():

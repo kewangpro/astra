@@ -43,6 +43,12 @@ dataset_id@rev / AstraEval suite_id@rev. Set task_type "hstu", algorithm "HSTU",
 Goal metric is hr_at_10 from HstuHr10Suite (not a log scrape). Prefer hstu for HSTU / MovieLens /
 sequential recommendation goals.
 
+For lstm tasks (from-scratch PyTorch LSTM next-day SPY log-return forecaster via lstm_spy_return_v1.yaml):
+leave "hyperparameters" as {}. The recipe supplies lookback/hidden_size/epochs and AstraData
+dataset_id@rev / AstraEval suite_id@rev. Set task_type "lstm", algorithm "LSTM", and reasoning.
+Goal metrics are mae and mae_ratio from SpyReturnMaeSuite (not a log scrape). Prefer lstm for
+LSTM / SPY / stock-price forecasting goals. This is a forecasting demo, not a trading system.
+
 Flywheel FailSlice (use_case=ensemble): when a prior RoutingBareEvalSuite FailSlice exists in
 AstraData, prefer a focused follow-on — set hyperparameters.focus_cases to that slice's case_ids
 (CSV) and keep the same suite_id@rev. Do not invent new case ids; do not bump suite_rev.
@@ -78,6 +84,7 @@ hyperparameters.use_case only.
   - "dpo"/"grpo": preference / single-turn RL fine-tuning.
   - "agrpo": Agent GRPO — multi-turn tool trajectory RL (AgentGym / e2e stubs).
   - "hstu": HSTU generative recommender training (MovieLens public config).
+  - "lstm": LSTM next-day return forecasting (SPY daily public config).
 
 For rl tasks, always include "env_id" as a top-level field in the plan (NOT in hyperparameters).
 Available environments:
@@ -336,7 +343,7 @@ class LeadAgent:
             f"Task type hint: {task_type}\n"
             f"Target metric: {json.dumps(target_metric)}\n"
             + (f"Warm-start hint (best matching past recipe): {json.dumps(warm_hint)}\n" if warm_hint else "")
-            + "\nDesign the optimal training plan. You may select any task_type (rl/sft/ml/mlx_lora/dpo/grpo/agrpo/distill/rft/opd/rlcd/prompt/embed/rerank/hstu/cpt/rpt) that best matches the Goal. Return JSON."
+            + "\nDesign the optimal training plan. You may select any task_type (rl/sft/ml/mlx_lora/dpo/grpo/agrpo/distill/rft/opd/rlcd/prompt/embed/rerank/hstu/lstm/cpt/rpt) that best matches the Goal. Return JSON."
         )
         messages = self._cache.get_messages(query)
         response = await self._generate_structured(messages, _PLAN_SCHEMA)

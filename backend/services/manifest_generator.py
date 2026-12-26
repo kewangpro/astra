@@ -43,10 +43,12 @@ _CHECKPOINT_PATTERNS: dict = {
     "rerank": "checkpoints/config.json",
     # hstu_train.py writes best.pt / last.pt under the mission checkpoint dir.
     "hstu": "checkpoints/*.pt",
+    # lstm_train.py writes best.pt / last.pt under the mission checkpoint dir.
+    "lstm": "checkpoints/*.pt",
 }
 
 # For metrics where lower is better, flip the operator
-_LOWER_IS_BETTER = {"eval_loss", "loss", "perplexity", "brier", "ece", "nll"}
+_LOWER_IS_BETTER = {"eval_loss", "loss", "perplexity", "brier", "ece", "nll", "mae", "mae_ratio"}
 
 
 def metric_is_lower_better(name: str) -> bool:

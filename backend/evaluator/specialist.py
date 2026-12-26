@@ -58,9 +58,9 @@ class SpecialistEvaluator:
         sid = str(plan.get("suite_id") or plan.get("eval_suite") or "").strip()
         if not sid:
             return False
-        if sid in GYM_SPECS or sid.startswith("hstu") or "routing" in sid:
+        if sid in GYM_SPECS or sid.startswith("hstu") or sid.startswith("spy_return") or "routing" in sid:
             return True
-        return sid in ("hstu_hr10", "routing_bare")
+        return sid in ("hstu_hr10", "routing_bare", "spy_return_mae")
 
     @staticmethod
     def _latest_checkpoint(checkpoint_dir: str) -> Optional[str]:

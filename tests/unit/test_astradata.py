@@ -8,6 +8,7 @@ import pytest
 
 from astradata.fail_slice import FailSlice, FailSliceStore
 from astradata.hstu_ml1m import materialize_hstu_ml1m
+from astradata.spy_daily import materialize_spy_daily
 from astradata.registry import ensure_dataset, parse_ref, resolve
 from astradata.splits import assert_disjoint, leave_one_out_user_split
 
@@ -72,6 +73,51 @@ def test_hstu_ml1m_materialize_synthetic_style(tmp_path: Path):
         "hstu_ml1m", 1, data_root=tmp_path, download_cache=cache, min_len=3
     )
     assert same.content_hash == handle.content_hash
+
+
+def test_spy_daily_materialize_from_local_csv(tmp_path: Path):
+    """Freeze a tiny SPY-like CSV with no network."""
+    src = tmp_path / "spy.csv"
+    lines = ["Date,Close"]
+    close = 100.0
+    # Weekday-like daily rows covering the pinned split boundaries.
+    from datetime import date, timedelta
+
+    day = date(2019, 12, 1)
+    end = date(2023, 1, 20)
+    while day <= end:
+        close *= 1.001
+        lines.append(f"{day.isoformat()},{close:.4f}")
+        day += timedelta(days=1)
+    src.write_text("\n".join(lines) + "\n")
+
+    rev_root = tmp_path / "spy_daily" / "1"
+    meta = materialize_spy_daily(
+        rev_root,
+        rev=1,
+        end_date="2023-01-20",
+        train_end="2019-12-31",
+        val_end="2022-12-31",
+        source_path=src,
+    )
+    assert meta["n_rows"] > 64
+    assert meta["splits"]["train"] > 0
+    assert meta["splits"]["val"] > 0
+    assert meta["splits"]["test"] > 0
+    assert (rev_root / "series.csv").is_file()
+
+    handle = ensure_dataset(
+        "spy_daily",
+        1,
+        data_root=tmp_path,
+        end_date="2023-01-20",
+        train_end="2019-12-31",
+        val_end="2022-12-31",
+        source_path=src,
+    )
+    assert handle.content_hash == meta["content_hash"]
+    again = ensure_dataset("spy_daily", 1, data_root=tmp_path, source_path=src)
+    assert again.content_hash == handle.content_hash
 
 
 def test_splits_disjoint():

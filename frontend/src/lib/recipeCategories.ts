@@ -36,6 +36,11 @@ export const TASK_TABS: TaskTab[] = [
     label: "Generative recommendation",
     types: ["hstu"],
   },
+  {
+    id: "time-series-forecasting",
+    label: "Time-series forecasting",
+    types: ["lstm"],
+  },
 ];
 
 type StageLike = { task?: unknown; recipe?: unknown };

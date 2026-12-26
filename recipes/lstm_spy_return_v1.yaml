@@ -1,0 +1,55 @@
+name: lstm_spy_return_v1
+version: "1.0.0"
+created_at: "2026-12-26"
+task_type: lstm
+algorithm: LSTM
+domain: forecast
+description: >
+  From-scratch LSTM that predicts the next SPY daily log return from a
+  lookback window. Forecasting demo only — not a trading system and not
+  an order-execution path. Fuel is AstraData spy_daily@1 (Yahoo SPY daily
+  closes pinned through 2026-12-24). Chronological split: train through
+  2019-12-31, val through 2022-12-31, test after that. The scaler is fit
+  on the train slice. best.pt is the lowest validation MAE.
+
+  Frozen-split measurement on 2026-12-26 (lookback 32, hidden 64, 2 layers,
+  20 epochs, seed 42): test MAE 0.006716, naive last-value MAE 0.009818,
+  MAE ratio 0.684, zero-return MAE 0.006748, directional accuracy 0.570.
+  Last-value persistence is a weak return baseline; the zero-return
+  (last close) MAE is the harder reference and is recorded as a diagnostic.
+
+method: >
+  Local PyTorch LSTM (backend/trainers/lstm_train.py). Input is a window of
+  train-standardized log returns; the head predicts the next standardized
+  return. MSE loss, AdamW, gradient clip 1.0. Not Mini MLX.
+
+eval: >
+  AstraEval spy_return_mae@1 scores best.pt on the held-out test split.
+  Mission complete requires mae <= 0.0075 and mae_ratio <= 1.0
+  (model MAE at or below the naive last-value baseline). Both keys are
+  lower-is-better.
+
+dataset_id: spy_daily
+dataset_rev: 1
+eval_suite: spy_return_mae
+suite_rev: 1
+
+hyperparameters:
+  data_dir: data/astradata/spy_daily/1
+  epochs: 20
+  batch_size: 64
+  learning_rate: 0.001
+  hidden_size: 64
+  n_layers: 2
+  lookback: 32
+  dropout: 0.1
+  weight_decay: 0.0001
+  seed: 42
+
+target_metric:
+  mae: 0.0075
+  mae_ratio: 1.0
+
+metric_ceiling:
+  mae: 0.012
+  mae_ratio: 1.20

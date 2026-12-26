@@ -20,6 +20,7 @@ from backend.schemas.experiment import ExperimentCreate, ExperimentRead, Experim
 from backend.schemas.model_registry import (
     ModelInferRequest,
     ModelInferResponse,
+    ModelInspectResponse,
     ModelRecordCreate,
     ModelRecordRead,
     ModelRecordUpdate,
@@ -33,6 +34,11 @@ from backend.services.lora_infer import (
     adapter_rel_from_path,
     resolve_infer_config,
     run_lora_infer,
+)
+from backend.services.model_inspect import (
+    INSPECT_DOMAINS,
+    checkpoint_inspect,
+    task_copy,
 )
 
 logger = get_logger(__name__)
@@ -307,7 +313,7 @@ def _mark_deleted_from_registry(ckpt_path: Optional[str], mission_id: Optional[s
 def _domain_for_completed_mission(mission: Mission) -> str:
     """Map a completed non-RL mission to a clean registry domain."""
     tt = (mission.task_type or "").strip().lower()
-    if tt in ("rlcd", "star", "agrpo", "cpt", "rpt", "hstu", "embed", "rerank", "ml", "prompt"):
+    if tt in ("rlcd", "star", "agrpo", "cpt", "rpt", "hstu", "lstm", "embed", "rerank", "ml", "prompt"):
         return tt
     plan = mission.current_plan if isinstance(mission.current_plan, dict) else {}
     eval_suite = str(plan.get("eval_suite") or "").strip().lower()
@@ -344,7 +350,7 @@ def _framework_for_task_type(task_type: str) -> str:
     tt = (task_type or "").strip().lower()
     if tt in _MLX_TASK_TYPES:
         return "mlx"
-    if tt == "hstu":
+    if tt in ("hstu", "lstm"):
         return "torch"
     if tt in ("embed", "rerank"):
         return "sentence-transformers"
@@ -701,6 +707,60 @@ async def delete_model_record(model_id: str, db: AsyncSession = Depends(get_db))
     await db.commit()
 
 
+@router.get("/models/{model_id}/inspect", response_model=ModelInspectResponse)
+async def inspect_model(model_id: str, db: AsyncSession = Depends(get_db)):
+    """Held-out metrics for inspect-only checkpoints (HSTU, LSTM, retrieval, ML, prompt)."""
+    record = await db.get(ModelRecord, model_id)
+    if not record:
+        raise HTTPException(status_code=404, detail="Model record not found")
+
+    domain = (record.domain or "").strip().lower()
+    copy = task_copy(domain)
+    ckpt = checkpoint_inspect(record.checkpoint_path or record.weights_path, domain)
+    metrics = dict(ckpt.get("metrics") or {})
+    if record.best_metric_name and record.best_metric_value is not None:
+        metrics.setdefault(record.best_metric_name, float(record.best_metric_value))
+
+    mission_id = mission_id_from_model(record)
+    target_metric = None
+    suite_id = None
+    dataset_id = ckpt.get("dataset_id")
+    dataset_rev = ckpt.get("dataset_rev")
+    if mission_id:
+        mission = await db.get(Mission, mission_id)
+        if mission:
+            if isinstance(mission.target_metric, dict):
+                target_metric = {
+                    str(k): float(v)
+                    for k, v in mission.target_metric.items()
+                    if isinstance(v, (int, float))
+                }
+            plan = mission.current_plan if isinstance(mission.current_plan, dict) else {}
+            nested = plan.get("plan") if isinstance(plan.get("plan"), dict) else plan
+            suite_id = str(nested.get("eval_suite") or plan.get("eval_suite") or "") or None
+            dataset_id = dataset_id or (str(nested.get("dataset_id") or plan.get("dataset_id") or "") or None)
+            rev = nested.get("dataset_rev", plan.get("dataset_rev"))
+            if dataset_rev is None and isinstance(rev, (int, float)):
+                dataset_rev = int(rev)
+    if not suite_id:
+        suite_id = {"lstm": "spy_return_mae", "hstu": "hstu_hr10"}.get(domain)
+
+    return ModelInspectResponse(
+        model_id=record.id,
+        domain=domain,
+        surface="inspect" if domain in INSPECT_DOMAINS else "infer",
+        title=copy["title"],
+        summary=copy["summary"],
+        dataset_id=dataset_id,
+        dataset_rev=dataset_rev,
+        suite_id=suite_id,
+        metrics=metrics,
+        hyperparameters=ckpt.get("hyperparameters") or {},
+        target_metric=target_metric,
+        mission_id=mission_id,
+    )
+
+
 @router.post("/models/{model_id}/infer", response_model=ModelInferResponse)
 async def infer_model(
     model_id: str,
@@ -711,6 +771,12 @@ async def infer_model(
     record = await db.get(ModelRecord, model_id)
     if not record:
         raise HTTPException(status_code=404, detail="Model record not found")
+    domain = (record.domain or "").strip().lower()
+    if domain in INSPECT_DOMAINS:
+        raise HTTPException(
+            status_code=400,
+            detail=f"{domain} checkpoints are inspect-only; they do not take a text prompt.",
+        )
 
     mission_plan = None
     mission_last_ckpt = None

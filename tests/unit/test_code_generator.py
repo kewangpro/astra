@@ -424,6 +424,7 @@ def test_default_recipe_for_task_is_product_neutral():
     assert default_recipe_for_task("distill", "ensemble") is None  # multi-variant
     assert default_recipe_for_task("mlx_lora", None) == "mlx_lora_v1"
     assert default_recipe_for_task("hstu", "ensemble") == "hstu_ml1m_v1"
+    assert default_recipe_for_task("lstm", "ensemble") == "lstm_spy_return_v1"
     # use_case in plan_hp resolves bare task_type
     from backend.agent.code_generator import _resolve_hyperparams
     hp = _resolve_hyperparams("dpo", {"use_case": "ensemble"})

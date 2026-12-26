@@ -17,6 +17,7 @@ from astraeval.suites.gym import (
     suite_id_for_env,
 )
 from astraeval.suites.hstu_hr10 import HstuHr10Suite
+from astraeval.suites.spy_return_mae import SpyReturnMaeSuite
 from astraeval.suites.routing_bare import RoutingBareEvalSuite
 
 
@@ -42,6 +43,23 @@ def test_hstu_hr10_suite_from_dict_and_json(tmp_path: Path):
     side.write_text(json.dumps({"hr_at_10": 0.09}))
     r2 = suite.run(side)
     assert r2.primary == pytest.approx(0.09)
+
+
+def test_spy_return_mae_suite_from_dict_and_json(tmp_path: Path):
+    suite = SpyReturnMaeSuite(suite_rev=1)
+    r = suite.run({"mae": 0.0067, "mae_ratio": 0.68, "naive_mae": 0.0098})
+    assert r.primary == pytest.approx(0.0067)
+    assert r.primary_metric == "mae"
+    assert r.diagnostics["mae_ratio"] == pytest.approx(0.68)
+    assert r.case_ids == []
+
+    side = tmp_path / "metrics.json"
+    side.write_text(json.dumps({"mae": 0.0071, "mae_ratio": 0.9}))
+    r2 = suite.run(side)
+    assert r2.primary == pytest.approx(0.0071)
+    cap = suite_ceiling("spy_return_mae@1")
+    assert cap["mae"] == pytest.approx(0.012)
+    assert "spy_return_mae" in registered_suite_ids()
 
 
 def test_routing_bare_suite_from_report():

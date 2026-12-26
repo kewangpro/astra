@@ -262,7 +262,8 @@ class CodeSafetyClassifier:
             # if an old wrapper is healed/replayed from disk.
             r"(?:dpo|grpo|agent_grpo|distill|rft|opd|rlcd|sft|star)_train\.py|"
             r"bare_eval\.py|train_embedding\.py|train_reranker\.py|"
-            r"backend\.trainers\.hstu_train|hstu_train",
+            r"backend\.trainers\.hstu_train|hstu_train|"
+            r"backend\.trainers\.lstm_train|lstm_train",
             script,
         )
         if (

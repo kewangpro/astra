@@ -24,6 +24,7 @@ _REQUIRED_PACKAGES: dict = {
     "rl":  ["stable_baselines3", "gymnasium"],
     "sft": ["transformers", "peft", "trl"],
     "hstu": ["torch", "astradata", "astraeval"],
+    "lstm": ["torch", "astradata", "astraeval"],
 }
 
 _FLYWHEEL_PACKAGES = ("astradata", "astraeval")

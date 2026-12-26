@@ -527,7 +527,7 @@ Relevant pieces:
 | Path | Today |
 |---|---|
 | Orchestrator | MacBook FastAPI + mission loops (`_running_tasks` is multi-mission; loops can overlap) |
-| Classic env RL (`rl`, local `embed`/`rerank`/`hstu`/`ml`, …) | Default backend `_detect_backend()` → `subprocess` on Apple Silicon, else `container`. **Does not** follow `sandbox_host`. |
+| Classic env RL (`rl`, local `embed`/`rerank`/`hstu`/`lstm`/`ml`, …) | Default backend `_detect_backend()` → `subprocess` on Apple Silicon, else `container`. **Does not** follow `sandbox_host`. |
 | Remote LM / gym-coupled LM / pretrain workers | Forced `SSHSandbox` to `settings.sandbox_host` (Mini) for `_FINETUNE_REMOTE_TASK_TYPES`: `dpo`, `grpo`, `agrpo`, `distill`, `rft`, `opd`, `rlcd`, `prompt`, `sft`, `post-training`, `star`, `rpt`, `cpt`. No local fallback if host unset. |
 | Mini layout | Triad: `~/astra-pkg` (editable astragym/astrarl/astratune/astrapretrain/astra_plugin/astradata/astraeval), `~/finetune` (workspace + product plugin), `~/finetune-env` (MLX Python). Not a full Orchestrator/HUD/DB checkout. |
 | Telemetry | Sandboxes POST to `settings.telemetry_host` (default `macbook.local:8200`). |

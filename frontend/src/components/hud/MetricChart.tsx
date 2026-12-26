@@ -11,6 +11,7 @@ import {
   CartesianGrid,
 } from "recharts";
 import type { TelemetryEvent } from "@/lib/api";
+import { formatRawMetric, formatRawMetricForScale, isPercentageMetric } from "@/lib/metrics";
 
 interface Props {
   events: TelemetryEvent[];
@@ -27,6 +28,33 @@ function isFinetuneRateGoal(name: string | null): boolean {
   if (!name) return false;
   const n = name.toLowerCase();
   return n === "pass_rate" || n.endsWith("_rate");
+}
+
+/** Local trainers used to emit every epoch at step=1, so the chart collapsed
+ *  onto one x. Spread a series whose steps do not uniquely increase. */
+function remapCollapsedSteps(events: TelemetryEvent[]): TelemetryEvent[] {
+  const groups = new Map<string, number[]>();
+  events.forEach((e, idx) => {
+    const key = `${e.iteration ?? 0}:${e.name ?? ""}`;
+    const list = groups.get(key);
+    if (list) list.push(idx);
+    else groups.set(key, [idx]);
+  });
+  const collapsed = new Set<string>();
+  for (const [key, idxs] of groups) {
+    if (idxs.length < 2) continue;
+    const steps = new Set(idxs.map((i) => events[i].step ?? 0));
+    if (steps.size < idxs.length) collapsed.add(key);
+  }
+  if (collapsed.size === 0) return events;
+  const seen = new Map<string, number>();
+  return events.map((e) => {
+    const key = `${e.iteration ?? 0}:${e.name ?? ""}`;
+    if (!collapsed.has(key)) return e;
+    const n = (seen.get(key) ?? 0) + 1;
+    seen.set(key, n);
+    return { ...e, step: n };
+  });
 }
 
 export function MetricChart({ events, targetMetric }: Props) {
@@ -57,7 +85,7 @@ export function MetricChart({ events, targetMetric }: Props) {
   // points at ~0.5M–3.5M with a couple of pass_rate dots. Drop them from the
   // history chart; MetricGap still buckets by iteration.
   const SYNTHETIC_ITER_STEP = 500_000;
-  const metricEvents = events.filter((e) => {
+  const rawMetricEvents = events.filter((e) => {
     if (
       (e.type !== "metric" && e.type !== "backfill") ||
       e.name == null ||
@@ -84,6 +112,15 @@ export function MetricChart({ events, targetMetric }: Props) {
     }
     return true;
   });
+  // With no training signal, plot the goal metric. Secondary keys such as
+  // mae_ratio sit on a different scale and would flatten mae on one axis.
+  const goalOnlyEvents =
+    !hasTrainingSignal && goalMetricName
+      ? rawMetricEvents.filter((e) => e.name === goalMetricName)
+      : rawMetricEvents;
+  const metricEvents = remapCollapsedSteps(
+    goalOnlyEvents.length > 0 ? goalOnlyEvents : rawMetricEvents,
+  );
 
   // Find all run-reset boundaries — prefer the `iteration` field (present on
   // every backend-emitted metric event) over the old step-decrease heuristic.
@@ -167,7 +204,10 @@ export function MetricChart({ events, targetMetric }: Props) {
     targetMetric && Object.keys(targetMetric).length > 0
       ? [Object.keys(targetMetric)[0], Object.values(targetMetric)[0] as number]
       : [null, 0.92];
-  const isRaw = targetValue > 1;
+  const isRaw =
+    targetName == null
+      ? targetValue > 1
+      : !isPercentageMetric(targetName, targetValue);
   // Displaying a separate training signal (mean_reward, loss) rather than the
   // goal metric itself means the goal's own <=1 target scale is irrelevant to
   // this chart — e.g. pass_rate's target of 0.85 says nothing about the range
@@ -194,7 +234,7 @@ export function MetricChart({ events, targetMetric }: Props) {
     : [0, 1];
 
   const yFormatter = displayRaw
-    ? (v: number) => v.toFixed(v < 10 ? 2 : 0)
+    ? (v: number) => formatRawMetricForScale(v, yDomain[1])
     : (v: number) => `${(v * 100).toFixed(0)}%`;
 
   const tooltipFormatter = (v: unknown, name: unknown) => {
@@ -205,13 +245,13 @@ export function MetricChart({ events, targetMetric }: Props) {
     const formatted = asRate
       ? `${(val * 100).toFixed(2)}%`
       : displayRaw
-        ? val.toFixed(val < 10 ? 3 : 1)
+        ? formatRawMetric(val)
         : `${(val * 100).toFixed(2)}%`;
     return [formatted, label] as [string, string];
   };
 
   const targetLabel = isRaw
-    ? `target ${targetValue.toFixed(0)}`
+    ? `target ${formatRawMetric(targetValue)}`
     : `target ${(targetValue * 100).toFixed(0)}%`;
 
   // Prefer latest mirrored sandbox.log line; fall back to lifecycle status.

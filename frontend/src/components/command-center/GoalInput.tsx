@@ -66,6 +66,10 @@ const TASK_GROUPS: { label: string; options: { value: string; label: string }[] 
     label: "Generative recommendation",
     options: [{ value: "hstu", label: "HSTU" }],
   },
+  {
+    label: "Time-series forecasting",
+    options: [{ value: "lstm", label: "LSTM" }],
+  },
 ];
 
 export function GoalInput() {

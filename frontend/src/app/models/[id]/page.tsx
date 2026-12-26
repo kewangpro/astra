@@ -6,7 +6,10 @@ import { useRouter } from "next/navigation";
 import { api, ModelRecord } from "@/lib/api";
 import { PolicyPlayer } from "@/components/hud/PolicyPlayer";
 import { LoraInferPanel } from "@/components/hud/LoraInferPanel";
+import { ModelInspectPanel } from "@/components/hud/ModelInspectPanel";
 import { fmtTs, formatRelativeTime } from "@/lib/date";
+import { formatRawMetric, isPercentageMetric } from "@/lib/metrics";
+import { modelSurface, modelSurfaceLabel } from "@/lib/modelSurface";
 import { envIdFromDomain, isPlayableEnv } from "@/lib/playWs";
 
 function missionIdFromModel(m: ModelRecord): string | null {
@@ -84,6 +87,17 @@ export default function ModelDetailPage({
   const missionId = missionIdFromModel(model);
   const ckpt = model.checkpoint_path || model.weights_path;
   const playable = isPlayableEnv(envId);
+  const surface = modelSurface(model.domain, playable);
+  const metricLabel =
+    model.best_metric_name && model.best_metric_value != null
+      ? `${model.best_metric_name}=${
+          isPercentageMetric(model.best_metric_name, model.best_metric_value) ||
+          model.best_metric_name.startsWith("hr_") ||
+          model.best_metric_name.endsWith("_acc")
+            ? `${(model.best_metric_value * 100).toFixed(1)}%`
+            : formatRawMetric(model.best_metric_value)
+        }`
+      : null;
 
   return (
     <div className="max-w-7xl mx-auto px-6 py-8 space-y-6">
@@ -107,7 +121,7 @@ export default function ModelDetailPage({
             )}
           </h1>
           <p className="text-xs text-[#94a3b8] mt-1">
-            Play / inference
+            {modelSurfaceLabel(surface)}
           </p>
         </div>
         <div className="flex items-center gap-2 shrink-0">
@@ -132,10 +146,12 @@ export default function ModelDetailPage({
 
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
         <div className="lg:col-span-2">
-          {playable ? (
+          {surface === "play" ? (
             <PolicyPlayer modelId={model.id} envId={envId} />
-          ) : (
+          ) : surface === "infer" ? (
             <LoraInferPanel model={model} />
+          ) : (
+            <ModelInspectPanel model={model} />
           )}
         </div>
         <aside className="space-y-3 bg-[#1e293b]/70 border border-[#334155] rounded-lg p-4 text-xs">
@@ -151,9 +167,9 @@ export default function ModelDetailPage({
           </div>
           <div>
             <div className="text-[10px] uppercase tracking-wider text-[#64748b] mb-1">Best metric</div>
-            {model.best_metric_name ? (
+            {metricLabel ? (
               <div className="font-mono text-[#4ade80]">
-                {model.best_metric_name}={model.best_metric_value ?? "—"}
+                {metricLabel}
               </div>
             ) : (
               <div className="text-[#64748b]">—</div>

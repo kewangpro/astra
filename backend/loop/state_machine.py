@@ -101,6 +101,9 @@ _HR_AT_10_RE = re.compile(
 _NDCG_AT_10_RE = re.compile(
     r"(?:NDCG|nDCG)\s*@\s*10\s*[=:]\s*([\d.]+)", re.IGNORECASE
 )
+# LSTM trainer lines. "Naive MAE" must not match the model MAE pattern.
+_MAE_RE = re.compile(r"(?im)(?<!Naive )MAE:\s*([0-9]+(?:\.[0-9]+)?)")
+_MAE_RATIO_RE = re.compile(r"(?im)MAE ratio:\s*([0-9]+(?:\.[0-9]+)?)")
 
 # bare_eval.py switches to a static/dynamic-MCP split report whenever the case
 # pool includes MCP cases (true for every dpo/grpo/distill mission, since none
@@ -1351,6 +1354,10 @@ class LoopStateMachine:
                     for hk in ("hr_at_10", "ndcg_at_10", "train_loss", "loss"):
                         if hk in sandbox_metrics:
                             current_metrics[hk] = sandbox_metrics[hk]
+                if plan.get("task_type") == "lstm":
+                    for lk in ("mae", "mae_ratio", "naive_mae", "rmse", "train_loss", "loss"):
+                        if lk in sandbox_metrics:
+                            current_metrics[lk] = sandbox_metrics[lk]
                 _eval_tt = (plan.get("task_type") or mission.task_type or "").lower()
                 if _eval_tt in ("ml", "tabular", "classification", "regression", "vision", "nlp"):
                     for _mk, _mv in sandbox_metrics.items():
@@ -1409,6 +1416,29 @@ class LoopStateMachine:
                             goal_val = self._hstu_hr_at_10_from_log(mission_id)
                         if goal_val is not None:
                             current_metrics[metric_name] = goal_val
+                    elif _mission_task_type_for_eval == "lstm":
+                        await emit_status(
+                            mission_id, f"Evaluating {metric_name} via AstraEval…",
+                            event_type="info",
+                        )
+                        self._ensure_flywheel_axes(plan, mission.current_plan)
+                        suite_metrics = await asyncio.to_thread(
+                            self._run_lstm_suite, mission_id, plan, current_iteration
+                        )
+                        if suite_metrics:
+                            current_metrics.update(suite_metrics)
+                            goal_val = suite_metrics.get(metric_name, suite_metrics.get("mae"))
+                        else:
+                            goal_val = current_metrics.get("mae")
+                            if goal_val is None:
+                                goal_val = self._lstm_mae_from_log(mission_id)
+                            if current_metrics.get("mae_ratio") is None:
+                                ratio = self._lstm_mae_ratio_from_log(mission_id)
+                                if ratio is not None:
+                                    current_metrics["mae_ratio"] = ratio
+                        if goal_val is not None:
+                            current_metrics[metric_name] = goal_val
+                            current_metrics.setdefault("mae", goal_val)
                     elif (
                         _mission_task_type_for_eval in ("rft", "star")
                         and (plan.get("suite_id") or plan.get("eval_suite"))
@@ -2994,7 +3024,7 @@ class LoopStateMachine:
             return True
         if uc in {
             "sb3_ppo", "sb3_dqn", "sb3_sac", "sb3_td3",
-            "actor_critic", "hstu",
+            "actor_critic", "hstu", "lstm",
         }:
             return True
         return False
@@ -5015,6 +5045,29 @@ class LoopStateMachine:
         """Best NDCG@10 scraped from the local sandbox.log (generative-recommenders)."""
         return self._local_acc_from_log(mission_id, _NDCG_AT_10_RE)
 
+    def _local_min_from_log(self, mission_id: str, pattern: re.Pattern) -> Optional[float]:
+        """Lowest value scraped from the local sandbox.log (lower-is-better metrics)."""
+        log_path = self._sandbox.get_log_path(mission_id) if self._sandbox else ""
+        if not log_path or not os.path.isfile(log_path):
+            log_path = os.path.join(settings.data_path, "missions", mission_id, "sandbox.log")
+        if not os.path.isfile(log_path):
+            return None
+        best: Optional[float] = None
+        with open(log_path, "r", errors="replace") as f:
+            for match in pattern.finditer(f.read()):
+                val = float(match.group(1))
+                if best is None or val < best:
+                    best = val
+        return best
+
+    def _lstm_mae_from_log(self, mission_id: str) -> Optional[float]:
+        """Lowest model MAE scraped from the local sandbox.log."""
+        return self._local_min_from_log(mission_id, _MAE_RE)
+
+    def _lstm_mae_ratio_from_log(self, mission_id: str) -> Optional[float]:
+        """Lowest MAE ratio scraped from the local sandbox.log."""
+        return self._local_min_from_log(mission_id, _MAE_RATIO_RE)
+
     _FLYWHEEL_AXIS_KEYS = (
         "dataset_id",
         "dataset_rev",
@@ -5236,6 +5289,61 @@ class LoopStateMachine:
             )
             return None
 
+    def _run_lstm_suite(
+        self, mission_id: str, plan: dict, current_iteration: int
+    ) -> Optional[dict]:
+        """Authoritative test MAE via AstraEval SpyReturnMaeSuite."""
+        from astraeval.registry import get_suite
+
+        suite_id, suite_rev, _dataset_ref = self._suite_axes(plan)
+        if not suite_id:
+            suite_id, suite_rev = "spy_return_mae", 1
+        ckpt_dir = os.path.join(
+            settings.data_path, "missions", mission_id, "checkpoints"
+        )
+        candidates = [
+            os.path.join(ckpt_dir, "best.pt"),
+            os.path.join(ckpt_dir, "last.pt"),
+            ckpt_dir,
+        ]
+        ckpt = next((c for c in candidates if os.path.exists(c)), ckpt_dir)
+        try:
+            suite = get_suite(
+                suite_id if suite_id.startswith("spy_return") else "spy_return_mae",
+                suite_rev,
+            )
+            result = None
+            try:
+                result = suite.run(ckpt)
+            except Exception:
+                mae = self._lstm_mae_from_log(mission_id)
+                if mae is None:
+                    raise
+                payload = {"mae": mae}
+                ratio = self._lstm_mae_ratio_from_log(mission_id)
+                if ratio is not None:
+                    payload["mae_ratio"] = ratio
+                result = suite.run(payload)
+            self._emit_fail_slice(
+                mission_id,
+                plan,
+                primary=result.primary,
+                primary_metric=result.primary_metric,
+                case_ids=result.case_ids,
+                population_fingerprint=result.population_fingerprint,
+                diagnostics=result.diagnostics,
+            )
+            out = {"mae": float(result.primary)}
+            for key in ("mae_ratio", "naive_mae", "rmse", "directional_acc", "zero_mae"):
+                if key in result.diagnostics:
+                    out[key] = float(result.diagnostics[key])
+            return out
+        except Exception as exc:
+            logger.warning(
+                "LoopStateMachine: SpyReturnMaeSuite failed mission=%s: %s", mission_id, exc
+            )
+            return None
+
     def _run_routing_suite(
         self, mission_id: str, plan: dict, current_iteration: int
     ) -> Optional[float]:
@@ -5375,7 +5483,7 @@ class LoopStateMachine:
             if fatal_lines:
                 return content
 
-        # Local embed/rerank/hstu runs are NOT in _FINETUNE_REMOTE_TASK_TYPES (no
+        # Local embed/rerank/hstu/lstm runs are NOT in _FINETUNE_REMOTE_TASK_TYPES (no
         # SSH Mini), so live remote-tail never runs. Scrape metrics from this
         # run's sandbox.log after exit so the goal metric reaches the check.
         if task_type == "embed" and content:
@@ -5399,6 +5507,17 @@ class LoopStateMachine:
             for match in _NDCG_AT_10_RE.finditer(content):
                 await emit_metric(
                     mission_id, "ndcg_at_10", float(match.group(1)),
+                    step=1, iteration=current_iteration,
+                )
+        if task_type == "lstm" and content:
+            for match in _MAE_RE.finditer(content):
+                await emit_metric(
+                    mission_id, "mae", float(match.group(1)),
+                    step=1, iteration=current_iteration,
+                )
+            for match in _MAE_RATIO_RE.finditer(content):
+                await emit_metric(
+                    mission_id, "mae_ratio", float(match.group(1)),
                     step=1, iteration=current_iteration,
                 )
 
@@ -5514,6 +5633,17 @@ class LoopStateMachine:
             for match in _NDCG_AT_10_RE.finditer(new_output):
                 await emit_metric(
                     mission_id, "ndcg_at_10", float(match.group(1)),
+                    step=1, iteration=current_iteration,
+                )
+        elif active_t == "lstm":
+            for match in _MAE_RE.finditer(new_output):
+                await emit_metric(
+                    mission_id, "mae", float(match.group(1)),
+                    step=1, iteration=current_iteration,
+                )
+            for match in _MAE_RATIO_RE.finditer(new_output):
+                await emit_metric(
+                    mission_id, "mae_ratio", float(match.group(1)),
                     step=1, iteration=current_iteration,
                 )
         elif active_t == "rlcd":
@@ -5657,7 +5787,7 @@ class LoopStateMachine:
     # (_ENV_RECIPE in code_generator.py) and ignores the crystallized YAML
     # entirely. Crystallizing these only produces orphaned library entries —
     # see the dpo_dpo_v1/v2 incidents (commit 9ac6cb2).
-    _NO_CRYSTALLIZE_TASK_TYPES = frozenset({"dpo", "grpo", "agrpo", "distill", "rft", "opd", "rlcd", "prompt", "sft", "post-training", "star", "rpt", "cpt", "embed", "rerank", "hstu"})
+    _NO_CRYSTALLIZE_TASK_TYPES = frozenset({"dpo", "grpo", "agrpo", "distill", "rft", "opd", "rlcd", "prompt", "sft", "post-training", "star", "rpt", "cpt", "embed", "rerank", "hstu", "lstm"})
 
     async def _crystallize(self, mission_id: str, plan: dict, score: Optional[float]) -> None:
         """Distil a completed mission into a reusable recipe (non-blocking on failure)."""

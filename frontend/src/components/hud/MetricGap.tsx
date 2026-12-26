@@ -5,6 +5,12 @@ import {
 } from "recharts";
 import type { ManifestRequirement, Mission, TelemetryEvent } from "@/lib/api";
 import { useMissionManifest } from "@/lib/hooks/useMissions";
+import {
+  formatRawGap,
+  formatRawMetric,
+  isLowerBetterMetric,
+  isPercentageMetric,
+} from "@/lib/metrics";
 
 interface Props {
   mission: Mission;
@@ -156,23 +162,6 @@ function ArcGauge({ pct, achieved }: { pct: number; achieved: boolean }) {
   );
 }
 
-function isLowerBetterMetric(name: string): boolean {
-  const n = name.toLowerCase();
-  return n.includes("loss") || n.includes("perplexity") || n.includes("error") || n === "cost"
-    || n === "brier" || n === "ece" || n === "nll";
-}
-
-function isPercentageMetric(name: string, targetVal: number): boolean {
-  const n = name.toLowerCase();
-  if (n.endsWith("_rate") || n.endsWith("_pct") || n.includes("accuracy") || n === "precision" || n === "recall" || n === "f1") {
-    return true;
-  }
-  if (isLowerBetterMetric(name) || n.includes("reward") || n.includes("score") || n.includes("cleared") || n.includes("eaten")) {
-    return false;
-  }
-  return targetVal <= 1.0;
-}
-
 export function MetricGap({ mission, events = [] }: Props) {
   if (mission.path_verify) {
     return <PathVerifyPanel mission={mission} />;
@@ -227,14 +216,12 @@ export function MetricGap({ mission, events = [] }: Props) {
   }
 
   const fmt = (v: number) =>
-    isRaw
-      ? (Number.isInteger(v) ? v.toFixed(0) : v.toFixed(v >= 10 ? 1 : 2))
-      : `${(v * 100).toFixed(1)}%`;
+    isRaw ? formatRawMetric(v) : `${(v * 100).toFixed(1)}%`;
   const formatTarget = isRaw
-    ? (Number.isInteger(targetValue) ? targetValue.toFixed(0) : targetValue.toFixed(1))
+    ? formatRawMetric(targetValue)
     : `${(targetValue * 100).toFixed(0)}%`;
   const formatGap = isRaw
-    ? (isLowerBetter ? `+${gap.toFixed(gap >= 10 ? 1 : 2)} to close` : `−${gap.toFixed(gap >= 10 ? 1 : 2)} to close`)
+    ? (isLowerBetter ? `+${formatRawGap(gap)} to close` : `−${formatRawGap(gap)} to close`)
     : `−${(gap * 100).toFixed(2)}% to close`;
 
 
@@ -351,7 +338,7 @@ export function MetricGap({ mission, events = [] }: Props) {
                     }}
                     formatter={(v: unknown) => [
                       isRaw
-                        ? (v as number).toFixed(1)
+                        ? formatRawMetric(v as number)
                         : `${((v as number) * 100).toFixed(1)}%`,
                       metricName,
                     ]}

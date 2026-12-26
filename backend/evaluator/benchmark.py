@@ -354,6 +354,7 @@ _PASS_RATE_METRICS = frozenset({
 })
 _RPT_REWARD_METRICS = frozenset({"reward_rate", "rpt_reward_rate"})
 _HSTU_METRICS = frozenset({"hr_at_10", "hr@10"})
+_LSTM_METRICS = frozenset({"mae", "mae_ratio"})
 _LOSS_METRICS = frozenset({"eval_loss", "loss", "dpo_loss", "train_loss"})
 _CALIB_METRICS = frozenset({"brier", "ece", "nll"})
 
@@ -369,6 +370,7 @@ _METRIC_RANKED_DOMAINS = frozenset({
     "cpt",
     "rpt",
     "hstu",
+    "lstm",
     "embed",
     "rerank",
     "ml",
@@ -406,6 +408,9 @@ def lm_metric_to_score(
         return round(float(metric_value) * 100.0, 2), "rpt_prefix"
     if metric_value is not None and name in _HSTU_METRICS:
         return round(float(metric_value) * 100.0, 2), "hstu_hr10"
+    if metric_value is not None and name in _LSTM_METRICS:
+        mae = float(metric_value)
+        return round(max(0.0, 100.0 / (1.0 + mae)), 2), "spy_return_mae"
     if metric_value is not None and name in _PASS_RATE_METRICS:
         return round(float(metric_value) * 100.0, 2), "routing_bare"
     if metric_value is not None and name in _LOSS_METRICS:

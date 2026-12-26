@@ -88,6 +88,10 @@ TASK_GROUPS: tuple[TaskGroup, ...] = (
         "Generative recommendation",
         (Algorithm("HSTU", "hstu"),),
     ),
+    TaskGroup(
+        "Time-series forecasting",
+        (Algorithm("LSTM", "lstm"),),
+    ),
 )
 
 

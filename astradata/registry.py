@@ -103,6 +103,10 @@ def ensure_dataset(
         from astradata.hstu_ml1m import materialize_hstu_ml1m
 
         meta = materialize_hstu_ml1m(rev_root, rev=rev, **kwargs)
+    elif dataset_id == "spy_daily":
+        from astradata.spy_daily import materialize_spy_daily
+
+        meta = materialize_spy_daily(rev_root, rev=rev, **kwargs)
     elif dataset_id == "routing_focus":
         # Product-neutral FailSlice bank placeholder (empty until Eval writes).
         rev_root.mkdir(parents=True, exist_ok=True)

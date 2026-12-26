@@ -6,6 +6,7 @@ import { useRouter } from "next/navigation";
 import { api, ModelRecord, TournamentResponse, TournamentEntry } from "@/lib/api";
 import { fmtTs, formatRelativeTime } from "@/lib/date";
 import { envIdFromDomain, isPlayableEnv } from "@/lib/playWs";
+import { isLoraDomain } from "@/lib/modelSurface";
 
 const ALL_ENV_ID = "__all__";
 
@@ -33,6 +34,7 @@ const DOMAIN_LABELS: Record<string, string> = {
   cpt: "CPT (LoRA)",
   rpt: "RPT (LoRA)",
   hstu: "HSTU (Recommender)",
+  lstm: "LSTM (Forecast)",
   embed: "Embedding",
   rerank: "Reranker",
   ml: "Classical ML",
@@ -51,33 +53,16 @@ const METRIC_RANKED_DOMAINS = new Set([
   "cpt",
   "rpt",
   "hstu",
+  "lstm",
   "embed",
   "rerank",
   "ml",
   "prompt",
 ]);
 
-const LORA_DOMAINS = new Set([
-  "routing",
-  "star",
-  "nlp",
-  "language",
-  "text",
-  "llm",
-  "rlcd",
-  "agrpo",
-  "cpt",
-  "rpt",
-]);
-
 function isLmArena(envId: string): boolean {
   const d = envId.toLowerCase().trim();
   return METRIC_RANKED_DOMAINS.has(d) || d.startsWith("nlp") || d.includes("routing");
-}
-
-function isLoraDomain(domain: string): boolean {
-  const d = domain.toLowerCase().trim();
-  return LORA_DOMAINS.has(d) || d.startsWith("nlp") || d.includes("routing");
 }
 
 function modelMatchesEnv(m: ModelRecord, envId: string): boolean {
@@ -203,7 +188,7 @@ export default function ModelsPage() {
           </h1>
         </div>
         <p className="text-xs text-[#94a3b8]">
-          Play and inference. Missions train; models run the checkpoint.
+          Play, inference, and inspect. Missions train; models run the checkpoint.
         </p>
       </div>
 
@@ -467,8 +452,8 @@ export default function ModelsPage() {
             </h2>
             <p className="text-xs text-[#94a3b8] mt-0.5">
               {isAllSelected
-                ? "Showing all registered models across every environment and domain. Open a card to play or infer."
-                : `Filtered by Target Environment · ${envLabel}. Open a card to play or infer.`}
+                ? "Showing all registered models across every environment and domain. Open a card to play, infer, or inspect."
+                : `Filtered by Target Environment · ${envLabel}. Open a card to play, infer, or inspect.`}
             </p>
           </div>
           <span className="text-[11px] text-[#64748b] font-mono">

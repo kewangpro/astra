@@ -308,6 +308,23 @@ const TASKS: Task[] = [
       },
     ],
   },
+  {
+    id: "time-series-forecasting",
+    task: "Time-series forecasting",
+    summary:
+      "From-scratch PyTorch LSTM that predicts the next SPY daily log return. Local train loop — not Mini MLX. Fuel is AstraData spy_daily@rev; truth is AstraEval SpyReturnMaeSuite (held-out MAE). Forecasting demo, not a trading system.",
+    algorithms: [
+      {
+        name: "LSTM",
+        taskType: "lstm",
+        body: "Next-day SPY log-return LSTM (lstm_spy_return_v1).",
+        method:
+          "From-scratch PyTorch LSTM on a lookback window of train-standardized log returns (AstraData spy_daily@rev). Chronological split; best.pt is the lowest validation MAE. Local train loop — not Mini MLX LoRA.",
+        eval:
+          "AstraEval SpyReturnMaeSuite (spy_return_mae@1): held-out test MAE, plus mae_ratio against the naive last-value baseline. suite.run(ckpt) is the mission gate. Both keys are lower-is-better.",
+      },
+    ],
+  },
 ];
 
 export default function DocsPage() {

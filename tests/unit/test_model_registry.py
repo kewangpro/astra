@@ -1040,7 +1040,7 @@ async def test_delete_remote_mission_model_sets_marker_and_blocks_resync(tmp_pat
 def test_is_lm_tournament_env_and_hstu_metric_score():
     from backend.evaluator.benchmark import is_lm_tournament_env, lm_metric_to_score
 
-    for dom in ("routing", "nlp", "NLP-1B", "star", "rlcd", "agrpo", "cpt", "rpt", "hstu", "embed", "rerank", "ml", "prompt"):
+    for dom in ("routing", "nlp", "NLP-1B", "star", "rlcd", "agrpo", "cpt", "rpt", "hstu", "lstm", "embed", "rerank", "ml", "prompt"):
         assert is_lm_tournament_env(dom), f"expected metric-ranked arena for {dom}"
     assert not is_lm_tournament_env("Snake-v0")
     assert not is_lm_tournament_env("RubiksCube-v0")
@@ -1048,6 +1048,11 @@ def test_is_lm_tournament_env_and_hstu_metric_score():
     score, suite_id = lm_metric_to_score("hr_at_10", 0.1066)
     assert score == 10.66
     assert suite_id == "hstu_hr10"
+
+    better, suite_id = lm_metric_to_score("mae", 0.0067)
+    worse, _ = lm_metric_to_score("mae", 0.012)
+    assert suite_id == "spy_return_mae"
+    assert better > worse
 
     better, suite_id = lm_metric_to_score("brier", 0.11)
     worse, _ = lm_metric_to_score("brier", 0.40)

@@ -14,6 +14,7 @@ import { useMissions, useRunMission, useCancelMission } from "@/lib/hooks/useMis
 import type { Mission } from "@/lib/api";
 import { canStartMission } from "@/lib/api";
 import { parseTs, fmtTs, formatRelativeTime } from "@/lib/date";
+import { formatRawMetric, isLowerBetterMetric } from "@/lib/metrics";
 
 const STATUS_COLOR: Record<string, string> = {
   pending:    "#475569",
@@ -25,12 +26,6 @@ const STATUS_COLOR: Record<string, string> = {
   failed:     "#f87171",
   stalled:    "#fb923c",
 };
-
-function isLowerBetterMetric(key: string): boolean {
-  const k = key.toLowerCase();
-  return k.includes("loss") || k.includes("perplexity") || k.includes("error") || k === "cost"
-    || k === "brier" || k === "ece" || k === "nll";
-}
 
 function getTargetProgress(m: Mission): { targetKey: string; targetVal: number; progressPct: number } | null {
   if (m.path_verify) return null;
@@ -94,7 +89,8 @@ function MissionCard({ m }: { m: Mission }) {
   const bestValFormatted = useMemo(() => {
     if (m.best_metric_value === null || m.best_metric_value === undefined) return null;
     const num = parseFloat(m.best_metric_value);
-    return Number.isFinite(num) ? num.toFixed(2) : m.best_metric_value;
+    if (!Number.isFinite(num)) return m.best_metric_value;
+    return Math.abs(num) < 0.01 ? formatRawMetric(num) : num.toFixed(2);
   }, [m.best_metric_value]);
 
   function handleStop(e: React.MouseEvent) {

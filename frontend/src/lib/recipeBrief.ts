@@ -235,6 +235,15 @@ function deriveBrief(r: Recipe): RecipeBrief {
     };
   }
 
+  if (tt === "lstm") {
+    return {
+      summary,
+      method:
+        "From-scratch PyTorch LSTM next-day SPY log-return forecast (local, not Mini MLX).",
+      eval: `AstraEval SpyReturnMaeSuite → mae and mae_ratio${suite}.${tgt}`,
+    };
+  }
+
   if (tt === "rl") {
     const algo =
       str(c.algorithm) ||

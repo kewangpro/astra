@@ -9,6 +9,7 @@ from astraeval.suites.gym import (
 )
 from astraeval.suites.hstu_hr10 import HstuHr10Suite
 from astraeval.suites.routing_bare import RoutingBareEvalSuite
+from astraeval.suites.spy_return_mae import SpyReturnMaeSuite
 
 __all__ = [
     "ENV_ID_TO_SUITE",
@@ -16,5 +17,6 @@ __all__ = [
     "GymSuite",
     "HstuHr10Suite",
     "RoutingBareEvalSuite",
+    "SpyReturnMaeSuite",
     "suite_id_for_env",
 ]

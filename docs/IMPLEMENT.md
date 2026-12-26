@@ -38,8 +38,8 @@ Living detail for DESIGN §2.5. Phase history below may still cite pre-cutover p
 | **AstraRL** | `astrarl/` | Online learners + `python -m astrarl.cli`; rollout, DAPO-lite, math |
 | **AstraTune** | `astratune/` | Offline LM + `python -m astratune.cli`; losses, `ce_loop`, shared `lora_io`. SFT `best/` is lowest Val loss. DPO `best/` follows held-out pass rate when a golden holdout exists. RLCD uses a frozen train/cal/test split, fits temperature on cal, and keeps `best/` on lowest test Brier. |
 | **AstraPreTrain** | `astrapretrain/` | Continued pre-training + `python -m astrapretrain.cli`. CPT (`mlx_cpt`): full-sequence CE on `{"text"}` via `mlx_lm.lora` (`mask_prompt` false, optional `--pack-sequences`, lowest-`Val loss` `best/`), goal `eval_loss` plus `robustness_context` that does not drop vs the run baseline. RPT (`mlx_rpt`): token-boundary + optional entropy-filtered prefix GRPO (`entropy_filter.py`, `nn.value_and_grad`, within-group baseline, DAPO clip-higher) via AstraRL `collect_group` / `grpo_math` and AstraTune `lora_io`, goal `reward_rate`. |
-| **AstraData** | `astradata/` | `dataset_id@rev` registry, FailSlice bank, HSTU & pretrain corpus builders (`rpt_gsm8k`, `cpt_wikitext`, bounded `nemotron_*`, `pretrain_local`), multi-turn traj + live G-RFT harvest (`trajectories.py`, `grft.py`, `nemotron.py`) |
-| **AstraEval** | `astraeval/` | `suite.run(ckpt) → {primary, case_ids}`, ceilings, FailSlice emit, `tournament_seed`; suites include HSTU / routing / Gym / `cpt_perplexity` / `rpt_prefix` / `decision_calib` / `robustness_context` |
+| **AstraData** | `astradata/` | `dataset_id@rev` registry, FailSlice bank, HSTU, SPY daily, and pretrain corpus builders (`hstu_ml1m`, `spy_daily`, `rpt_gsm8k`, `cpt_wikitext`, bounded `nemotron_*`, `pretrain_local`), multi-turn traj + live G-RFT harvest (`trajectories.py`, `grft.py`, `nemotron.py`) |
+| **AstraEval** | `astraeval/` | `suite.run(ckpt) → {primary, case_ids}`, ceilings, FailSlice emit, `tournament_seed`; suites include HSTU / LSTM / routing / Gym / `cpt_perplexity` / `rpt_prefix` / `decision_calib` / `robustness_context` |
 | **astra_plugin** | `astra_plugin/` | `UseCasePlugin`, `load_use_case`, `validate_hooks` |
 | **Orchestrator** | loop / `recipes/` + packs / sandbox / HUD | Missions, pivots, `task_type`, Data/Eval stamps, suite gate, canned facades |
 | **Product** | importable module | Oracle / cases / prompts / adapters / `bare_eval` — **no** train CLIs; does **not** own suite IDs or dataset revs |
@@ -49,7 +49,7 @@ Living detail for DESIGN §2.5. Phase history below may still cite pre-cutover p
 | **AstraRL In** | `sb3_*`, `mlx_grpo_*`, `mlx_opd` |
 | **AstraTune In** | `dpo`, `sft`, `mlx_lora`, `distill`, `rft`, `star`, `rlcd` |
 | **AstraPreTrain In** | `cpt` (`mlx_cpt`), `rpt` (`mlx_rpt`) |
-| **Neither** | `prompt`, `embed`, `rerank`, `hstu`, `ml` |
+| **Neither** | `prompt`, `embed`, `rerank`, `hstu`, `lstm`, `ml` |
 
 ### `gym_id` × `learner_id`
 
@@ -3496,4 +3496,12 @@ Upgraded `mac-mini-64.local` (`~/finetune-env`) to `mlx 0.33.0` / `mlx-lm 0.32.2
 
 - **SFT training knobs (`astratune/train_sft.py`, `020862b`)**: `build_sft_lora_args()` passes `grad_accumulation_steps` and `lr_schedule` (`none` | `cosine` with linear warmup, `end_lr = lr * 0.1`) to `mlx_lm.lora`. When `preserve_reasoning` is `False`, `run_sft_train()` wraps `mlx_lora.load` to patch `tokenizer.apply_chat_template` with `enable_thinking=False` (falling back cleanly on tokenizers without that kwarg) so messages JSONL matches non-thinking inference (e.g. Gemma 4).
 - **Facade & wrapper wiring (`astrarl/mlx_facade.py`, `astratune/mlx_facade.py`, `backend/agent/code_generator.py`, `backend/agent/error_analyzer.py`, `7985f87`)**: `FacadeConfig.negatable_bools` emits `--no-preserve-reasoning` / `--no-mask-prompt` when `False`; `_SFT_REMOTE_WRAPPER`, `_build_sft_context`, and the `error_analyzer` SFT fallback forward `grad_checkpoint`, `grad_accumulation_steps`, `lr_schedule`, `warmup_steps`, `preserve_reasoning`, and `mask_prompt` (and fix a missing `use_case` format key in the fallback).
-- **Recipe schema audit (`recipes/*.yaml`, `tests/unit/test_sft_best.py`)**: migrated `sft_llama_lora_v1` to v2.0.0 (`mlx-community/Meta-Llama-3.1-8B-Instruct-4bit`, MLX LoRA keys, `metric_ceiling`), fixed `nemotron_sft_replay_v1` (`data:` → `dataset_path:`, `mask_prompt: true`), aligned `nemotron_cpt_code_v1` `save_every: 1`, converted scalar `metric_ceiling`s to `{score: ...}` dicts across 7 RL recipes, and added `test_all_recipes_pass_schema_audit` covering all 35 platform recipes.
+- **Recipe schema audit (`recipes/*.yaml`, `tests/unit/test_sft_best.py`)**: migrated `sft_llama_lora_v1` to v2.0.0 (`mlx-community/Meta-Llama-3.1-8B-Instruct-4bit`, MLX LoRA keys, `metric_ceiling`), fixed `nemotron_sft_replay_v1` (`data:` → `dataset_path:`, `mask_prompt: true`), aligned `nemotron_cpt_code_v1` `save_every: 1`, converted scalar `metric_ceiling`s to `{score: ...}` dicts across 7 RL recipes, and added `test_all_recipes_pass_schema_audit` covering all 36 platform recipes.
+
+## Now — LSTM SPY forecast recipe
+
+`lstm_spy_return_v1` is a local PyTorch vertical: AstraData `spy_daily@1`, trainer `backend/trainers/lstm_train.py`, AstraEval `spy_return_mae@1`. The mission gate is held-out `mae` ≤ 0.0075 and `mae_ratio` ≤ 1.0 versus the naive last-value baseline. Both keys are lower-is-better. Catalog group: Time-series forecasting. Recipe count is 36.
+
+## Now — MAE metric gap and inspect model pages
+
+Metric Gap and Metric History treat `mae` / `mae_ratio` as raw lower-is-better values, so a met MAE target is not shown as a leftover percent gap. `/models/{id}` routes HSTU, LSTM, embed, rerank, ML, and prompt checkpoints to `ModelInspectPanel` via `GET /registry/models/{id}/inspect`. Those domains reject prompt inference.

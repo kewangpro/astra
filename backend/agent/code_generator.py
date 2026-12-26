@@ -1517,6 +1517,31 @@ argv = [
 os.execv("{python_bin}", argv)
 """
 
+# LSTM — from-scratch PyTorch next-day return forecaster. Local, not Mini MLX.
+_LSTM_LOCAL_WRAPPER = """\
+import os
+
+os.makedirs("{checkpoint_dir}", exist_ok=True)
+
+argv = [
+    "{python_bin}", "-m", "backend.trainers.lstm_train",
+    "--data-dir", "{data_dir}",
+    "--dataset-id", "{dataset_id}",
+    "--dataset-rev", "{dataset_rev}",
+    "--out", "{checkpoint_dir}",
+    "--epochs", "{epochs}",
+    "--batch-size", "{batch_size}",
+    "--lr", "{learning_rate}",
+    "--hidden-size", "{hidden_size}",
+    "--n-layers", "{n_layers}",
+    "--lookback", "{lookback}",
+    "--dropout", "{dropout}",
+    "--weight-decay", "{weight_decay}",
+    "--seed", "{seed}",
+]
+os.execv("{python_bin}", argv)
+"""
+
 _SFT_TEMPLATE = """\
 Generate a complete SFT (QLoRA) fine-tuning script using Astra's SFTTrainer.
 Use Astra's SFTTrainer (from backend.trainers.sft_trainer import SFTTrainer) to orchestrate training with strict held-out train_dataset and eval_dataset splitting (fixed seed 42), <think>...</think> reasoning trace preservation, and comprehensive telemetry (train_loss, eval_loss, perplexity).
@@ -2621,6 +2646,8 @@ _ENV_RECIPE: dict = {
     "hstu": "hstu_ml1m_v1.yaml",
     "hstu/ml1m": "hstu_ml1m_v1.yaml",
     "hstu/v1": "hstu_ml1m_v1.yaml",
+    "lstm_spy_return_v1": "lstm_spy_return_v1.yaml",
+    "lstm": "lstm_spy_return_v1.yaml",
     "mlx_lora": "mlx_lora_v1.yaml",
     # Explicit product recipe stems (plan.recipe already names the file).
     "ensemble_sft_v1": "ensemble_sft_v1.yaml",
@@ -2935,6 +2962,7 @@ _FINETUNE_PIVOT_RANGES_BY_TASK = {
     "embed":   {},
     "rerank":  {},
     "hstu":    {},
+    "lstm":    {},
     "post-training": {},
     "star":    {"k_samples": (4, 16), "temp": (0.7, 1.5), "rationalize_temp": (0.5, 1.2), "learning_rate": (1e-5, 5e-4)},
 }
@@ -3112,7 +3140,7 @@ def _resolve_hyperparams(
             recipe = _load_recipe_for_env(_stem, algorithm)
     recipe_hp = recipe.get("hyperparameters", {})
     task_type = recipe.get("task_type", env_id)
-    if env_id in ("dpo", "grpo", "agrpo", "distill", "rft", "opd", "rlcd", "prompt", "ensemble_sft_v1", "ensemble_sft_1b_v5", "ensemble_grpo_1b_v1", "ensemble_sft_specialist_ds_v1", "ensemble_sft_specialist_secretary_v1", "ensemble_embed_v1", "embed", "ensemble_rerank_v1", "rerank", "hstu_ml1m_v1", "hstu", "star", "ensemble_star_v1", "ensemble_rlcd_v1", "ensemble_rlcd_focus_v1", "ensemble_rlcd_focus_c7_v1", "ensemble_decision_foundation_v1", "ensemble_decision_foundation_continue_v1", "ensemble_decision_specialize_v1", "ensemble_decision_specialize_focus_v1", "ensemble_decision_from_scratch_v1", "ensemble_decision_cpt_sft_v1", "agent_gym_agrpo_v1", "agent_gym_agrpo_smoke_v1", "ensemble_agent_grpo_v1") or task_type in ("dpo", "grpo", "agrpo", "distill", "rft", "opd", "rlcd", "prompt", "star", "rpt", "cpt", "embed", "rerank", "hstu"):
+    if env_id in ("dpo", "grpo", "agrpo", "distill", "rft", "opd", "rlcd", "prompt", "ensemble_sft_v1", "ensemble_sft_1b_v5", "ensemble_grpo_1b_v1", "ensemble_sft_specialist_ds_v1", "ensemble_sft_specialist_secretary_v1", "ensemble_embed_v1", "embed", "ensemble_rerank_v1", "rerank", "hstu_ml1m_v1", "hstu", "lstm_spy_return_v1", "lstm", "star", "ensemble_star_v1", "ensemble_rlcd_v1", "ensemble_rlcd_focus_v1", "ensemble_rlcd_focus_c7_v1", "ensemble_decision_foundation_v1", "ensemble_decision_foundation_continue_v1", "ensemble_decision_specialize_v1", "ensemble_decision_specialize_focus_v1", "ensemble_decision_from_scratch_v1", "ensemble_decision_cpt_sft_v1", "agent_gym_agrpo_v1", "agent_gym_agrpo_smoke_v1", "ensemble_agent_grpo_v1") or task_type in ("dpo", "grpo", "agrpo", "distill", "rft", "opd", "rlcd", "prompt", "star", "rpt", "cpt", "embed", "rerank", "hstu", "lstm"):
         # Recipe is authoritative for everything except the small sampling-diversity
         # safelist above — no plan/pivot override allowed for anything else. These are
         # LoRA/optimizer settings tuned against a specific warm-start adapter;
@@ -3231,7 +3259,7 @@ def _looks_like_learner_id_use_case(use_case: str) -> bool:
     """``mlx_dpo`` etc. are learner_ids, not UseCasePlugin modules."""
     uc = (use_case or "").strip().lower()
     return bool(uc) and (uc.startswith("mlx_") or uc in {
-        "sb3_ppo", "sb3_dqn", "sb3_sac", "sb3_td3", "actor_critic", "hstu",
+        "sb3_ppo", "sb3_dqn", "sb3_sac", "sb3_td3", "actor_critic", "hstu", "lstm",
     })
 
 
@@ -3424,6 +3452,11 @@ class CodeGenerator:
             # Local CUDA: Meta generative-recommenders. Not Mini MLX finetune-remote.
             code = _HSTU_LOCAL_WRAPPER.format(
                 **self._build_hstu_context(mission_id, plan, checkpoint_dir)
+            )
+        elif active_task == "lstm":
+            # Local PyTorch LSTM. Not Mini MLX finetune-remote.
+            code = _LSTM_LOCAL_WRAPPER.format(
+                **self._build_lstm_context(mission_id, plan, checkpoint_dir)
             )
         elif active_task == "sft":
             # Remote: canned astratune.make("mlx_sft") facade. Local: canonical runner.
@@ -3710,6 +3743,48 @@ class CodeGenerator:
             "max_len": int(hp.get("max_len", 50)),
             "dropout": float(hp.get("dropout", 0.1)),
             "weight_decay": float(hp.get("weight_decay", 0.01)),
+            "seed": int(hp.get("seed", 42)),
+        }
+
+    def _build_lstm_context(
+        self,
+        mission_id: str,
+        plan: dict,
+        checkpoint_dir: str,
+    ) -> dict:
+        recipe_key = plan.get("recipe") or plan.get("task_type") or "lstm"
+        hp = _resolve_hyperparams(recipe_key, plan.get("hyperparameters", {}))
+        project_root = os.path.abspath(os.path.join(settings.data_path, ".."))
+        venv_python = os.path.join(project_root, ".venv", "bin", "python")
+        dataset_id = str(
+            plan.get("dataset_id")
+            or hp.get("dataset_id")
+            or "spy_daily"
+        )
+        dataset_rev = int(
+            plan.get("dataset_rev")
+            or hp.get("dataset_rev")
+            or 1
+        )
+        data_dir = str(hp.get("data_dir") or f"data/astradata/{dataset_id}/{dataset_rev}")
+        if not os.path.isabs(data_dir):
+            data_dir = os.path.join(project_root, data_dir)
+        ckpt = os.path.abspath(checkpoint_dir)
+        return {
+            "mission_id": mission_id,
+            "checkpoint_dir": ckpt,
+            "python_bin": str(hp.get("python_bin", venv_python if os.path.isfile(venv_python) else sys.executable)),
+            "data_dir": data_dir,
+            "dataset_id": dataset_id,
+            "dataset_rev": str(dataset_rev),
+            "epochs": int(hp.get("epochs", 20)),
+            "batch_size": int(hp.get("batch_size", 64)),
+            "learning_rate": float(hp.get("learning_rate", 1e-3)),
+            "hidden_size": int(hp.get("hidden_size", 64)),
+            "n_layers": int(hp.get("n_layers", 2)),
+            "lookback": int(hp.get("lookback", 32)),
+            "dropout": float(hp.get("dropout", 0.1)),
+            "weight_decay": float(hp.get("weight_decay", 0.0001)),
             "seed": int(hp.get("seed", 42)),
         }
 

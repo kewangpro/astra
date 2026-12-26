@@ -15,16 +15,11 @@ import { useMissions } from "@/lib/hooks/useMissions";
 import type { Mission } from "@/lib/api";
 import { parseTs, fmtTs, formatRelativeTime, formatDuration } from "@/lib/date";
 import { TASK_TABS, recipeBelongsToTab } from "@/lib/recipeCategories";
+import { formatRawMetric, isLowerBetterMetric } from "@/lib/metrics";
 
 const COMPLETED_TASK_TABS = TASK_TABS.map((t) =>
   t.id === "all" ? { ...t, label: "All Completed" } : t,
 );
-
-function isLowerBetterMetric(key: string): boolean {
-  const k = key.toLowerCase();
-  return k.includes("loss") || k.includes("perplexity") || k.includes("error") || k === "cost"
-    || k === "brier" || k === "ece" || k === "nll";
-}
 
 function getTargetProgress(m: Mission): { targetKey: string; targetVal: number; progressPct: number; isPassed: boolean } | null {
   if (m.path_verify) return null;
@@ -285,7 +280,8 @@ export default function CompletedMissionsPage() {
             const bestValFormatted = m.best_metric_value
               ? (() => {
                   const num = parseFloat(m.best_metric_value);
-                  return Number.isFinite(num) ? num.toFixed(2) : m.best_metric_value;
+                  if (!Number.isFinite(num)) return m.best_metric_value;
+                  return Math.abs(num) < 0.01 ? formatRawMetric(num) : num.toFixed(2);
                 })()
               : null;
 
